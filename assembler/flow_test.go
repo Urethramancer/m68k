@@ -25,6 +25,36 @@ func TestGetSizeBra_ShortVsWord(t *testing.T) {
 	}
 }
 
+func TestGetSizeBra_ZeroDisplacement(t *testing.T) {
+	asm := newAssembler()
+	// A branch whose target is the immediately following instruction would
+	// have a zero displacement if encoded as a short branch.
+	n := &Node{}
+	n.Mnemonic.Value = "bra"
+	n.Operands = []Operand{{Raw: "next"}}
+	asm.labels = map[string]uint32{"next": 292}
+	sz := asm.getSizeBra(n, 290)
+	if sz != 4 {
+		t.Fatalf("expected word size (4) for zero displacement, got %d", sz)
+	}
+	if !n.forceLong {
+		t.Fatalf("expected branch to be pinned to the word form")
+	}
+	// Once pinned, it stays long even if the offset later fits.
+	asm.labels["next"] = 294
+	if sz := asm.getSizeBra(n, 290); sz != 4 {
+		t.Fatalf("expected pinned branch to stay word size, got %d", sz)
+	}
+}
+
+func TestAssembleBra_RejectsZeroDisplacement(t *testing.T) {
+	labels := map[string]uint32{"next": 2}
+	_, err := assembleBra(Mnemonic{Value: "bra"}, []Operand{{Raw: "next"}}, labels, 0, 2)
+	if err == nil {
+		t.Fatalf("expected error for short branch with zero displacement")
+	}
+}
+
 func TestAssembleBra_OutOfRangeShort(t *testing.T) {
 	labels := map[string]uint32{"L": 1000}
 	_, err := assembleBra(Mnemonic{Value: "bra"}, []Operand{{Raw: "L"}}, labels, 0, 2)

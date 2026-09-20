@@ -226,8 +226,9 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 				continue
 			}
 
-			// For bare labels, the assembler chooses the best mode.
-			if canBePCRelative(n.Mnemonic) && offset >= -32768 && offset <= 32767 {
+			// For bare labels, the assembler chooses the best mode, but only
+			// for operand positions where PC-relative addressing is legal.
+			if pcRelativeAllowed(n.Mnemonic, i, len(operands)) && offset >= -32768 && offset <= 32767 {
 				op.Register = cpu.ModePCRelative
 				op.ExtensionWords = []uint16{uint16(int16(offset))}
 			} else {
@@ -289,14 +290,22 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 	}
 }
 
-// canBePCRelative checks if an instruction's EA can be PC-relative.
-func canBePCRelative(mn Mnemonic) bool {
-	switch mn.Value {
-	case "jmp", "jsr":
+// pcRelativeAllowed reports whether a bare label at the given operand position
+// may be encoded as PC-relative without the user asking for it explicitly.
+// PC-relative addressing is not alterable, so it must never be selected for a
+// destination operand. For single-operand instructions only the EA consumers
+// that explicitly permit PC-relative addressing are allowed.
+func pcRelativeAllowed(mn Mnemonic, index, count int) bool {
+	if count == 1 {
+		switch strings.ToLower(mn.Value) {
+		case "pea", "jmp", "jsr":
+			return true
+		}
 		return false
-	default:
-		return true
 	}
+	// For multi-operand instructions, only non-final (source) operands may
+	// default to PC-relative addressing.
+	return index < count-1
 }
 
 // isBranchMnemonic checks if an instruction is a form of branch.

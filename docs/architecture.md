@@ -36,9 +36,11 @@ tries a sequence of pattern groups in order of specificity:
 - MOVEM register lists: `d0-d3/a0-a2`
 - Bare labels
 
-Bare labels are resolved during code generation. If the instruction supports
-PC-relative addressing and the offset fits in 16 bits, PC-relative encoding
-is chosen automatically. Otherwise absolute long addressing is used.
+Bare labels are resolved during code generation. PC-relative encoding is
+selected automatically only for operands where it is legal — source operands
+and the EA of `pea` — when the offset fits in 16 bits. Destinations always use
+absolute long addressing because PC-relative is not an alterable mode. The
+explicit `label(pc)` form is honoured for any EA that permits it.
 
 ### Directives
 
@@ -63,16 +65,11 @@ is chosen automatically. Otherwise absolute long addressing is used.
    branch and subroutine targets, marking reachable instructions as code
    (`IsCode = true`). Unreachable instructions remain unmarked.
 
-3. **Dead code recovery** — A second pass finds decoded instructions that
-   immediately follow a code-marked instruction but were never reached by the
-   work queue (e.g. dead code after an unconditional branch). These are
-   marked as code and their branch targets are added to the label map.
-
-4. **Rendering** — The instruction map is walked in address order. Code
+3. **Rendering** — The instruction map is walked in address order. Code
    instructions are printed with mnemonic and operands. Gaps between code
    regions are emitted as `dc.b` hex byte directives. Labels are inserted
    at their target addresses. PC-relative operands are resolved to label
-   names.
+   names. Bytes that no control-flow path reaches are rendered as data.
 
 ### Label types
 

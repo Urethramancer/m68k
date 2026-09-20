@@ -40,14 +40,15 @@ func Disassemble(code []byte) (string, error) {
 	}
 
 	// --- STAGE 1: Linear Sweep ---
+	// Decode a candidate at every even address rather than advancing by the
+	// decoded size. A speculative multiword decode in data must never hide a
+	// real instruction that starts inside its span, because control flow may
+	// legitimately target that address.
 	instructions := make(map[uint32]*Instruction)
-	for pc := 0; pc+1 < len(code); {
+	for pc := 0; pc+1 < len(code); pc += 2 {
 		addr := uint32(pc)
 		op := binary.BigEndian.Uint16(code[pc:])
-		var extensions []byte
-		if pc+2 < len(code) {
-			extensions = code[pc+2:]
-		}
+		extensions := code[pc+2:]
 		mn, ops, used := decode(op, 0, extensions)
 		inst := &Instruction{
 			Address:  addr,
@@ -57,7 +58,6 @@ func Disassemble(code []byte) (string, error) {
 			Size:     uint32(2 + used),
 		}
 		instructions[addr] = inst
-		pc += int(2 + used)
 	}
 
 	// --- STAGE 2: Control Flow Analysis ---
@@ -123,8 +123,7 @@ func Disassemble(code []byte) (string, error) {
 			if isBranchMnemonic(inst.Mnemonic) {
 				offset := parseBranchOffset(inst.Operands)
 				target = int64(offsetPC) + int64(offset)
-			}
-			if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
+			} else if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
 				target = int64(addr)
 			}
 
@@ -135,65 +134,6 @@ func Disassemble(code []byte) (string, error) {
 					labelTargets[targetAddr] = SubroutineEntry
 				} else if _, exists := labelTargets[targetAddr]; !exists {
 					labelTargets[targetAddr] = JumpTarget
-				}
-			}
-		}
-	}
-
-	// Recovery pass: find decoded instructions that follow code-marked
-	// instructions but were never reached (e.g. dead code after unconditional
-	// branches). Seed them into the queue and run another round of analysis.
-	// This avoids treating valid decoded instructions as raw data bytes.
-	changed := true
-	for changed {
-		changed = false
-		for addr, inst := range instructions {
-			if inst.IsCode {
-				continue
-			}
-			// Check if a code-marked instruction precedes this one
-			// (i.e. this instruction starts right after a known code instruction ends).
-			predecessor := false
-			for _, other := range instructions {
-				if other.IsCode && other.Address+other.Size == addr {
-					predecessor = true
-					break
-				}
-			}
-			if !predecessor {
-				continue
-			}
-			// Mark as code and propagate
-			inst.IsCode = true
-			changed = true
-
-			if !isTerminal(inst.Mnemonic) {
-				nextAddr := addr + inst.Size
-				if nextInst, ok := instructions[nextAddr]; ok && !nextInst.IsCode {
-					// Will be caught in next iteration
-					_ = nextInst
-				}
-			}
-
-			if isBranchMnemonic(inst.Mnemonic) || inst.Mnemonic == "jsr" || inst.Mnemonic == "bsr" {
-				offsetPC := inst.Address + 2
-				var target int64 = -1
-				if isBranchMnemonic(inst.Mnemonic) {
-					offset := parseBranchOffset(inst.Operands)
-					target = int64(offsetPC) + int64(offset)
-				}
-				if a := parseAbsoluteAddress(inst.Operands); a >= 0 {
-					target = int64(a)
-				}
-				if target >= 0 {
-					targetAddr := uint32(target)
-					if _, exists := labelTargets[targetAddr]; !exists {
-						if inst.Mnemonic == "jsr" || inst.Mnemonic == "bsr" {
-							labelTargets[targetAddr] = SubroutineEntry
-						} else {
-							labelTargets[targetAddr] = JumpTarget
-						}
-					}
 				}
 			}
 		}
@@ -300,8 +240,7 @@ func Disassemble(code []byte) (string, error) {
 			if isBranchMnemonic(inst.Mnemonic) {
 				offset := parseBranchOffset(inst.Operands)
 				target = int64(offsetPC) + int64(offset)
-			}
-			if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
+			} else if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
 				target = int64(addr)
 			}
 			if target >= 0 {

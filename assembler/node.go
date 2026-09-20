@@ -20,4 +20,9 @@ type Node struct {
 	Operands []Operand
 	Parts    []string
 	Size     uint32 // Still used to track size between passes
+
+	// forceLong pins a branch to its word form once a short encoding has
+	// been shown to produce a zero displacement, preventing the sizing pass
+	// from oscillating between short and word layouts.
+	forceLong bool
 }

@@ -103,7 +103,17 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) (
 // MOVEQ encodes an immediate signed 8-bit constant (-128..127) into a data register.
 func (asm *assembler) canBeMoveq(mn Mnemonic, src Operand, dst Operand) bool {
 	name := strings.ToLower(mn.Value)
-	if name != "move" && name != "moveq" {
+	switch name {
+	case "moveq":
+		// MOVEQ is inherently long; size checks are handled by the caller.
+	case "move":
+		// Generic MOVE only optimises to MOVEQ for long (or unsuffixed,
+		// which is treated as long here). MOVE.W/MOVE.B must stay ordinary
+		// MOVE instructions.
+		if mn.Size != cpu.SizeLong && mn.Size != cpu.SizeInvalid {
+			return false
+		}
+	default:
 		return false
 	}
 

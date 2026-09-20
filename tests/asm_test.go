@@ -139,10 +139,10 @@ func TestFlowControl_Encodings(t *testing.T) {
 	tests := []struct {
 		name, src, hex string
 	}{
-		{"BRA_Short", "bra.s label\nlabel: nop", "60 00 4E 71"},
-		{"BNE_Short", "bne.s label\nlabel: nop", "66 00 4E 71"},
-		{"BEQ_Short", "beq.s label\nlabel: nop", "67 00 4E 71"},
-		{"BSR_Short", "bsr.s label\nlabel: nop", "61 00 4E 71"},
+		{"BRA_Short", "bra.s label\nnop\nlabel: nop", "60 02 4E 71 4E 71"},
+		{"BNE_Short", "bne.s label\nnop\nlabel: nop", "66 02 4E 71 4E 71"},
+		{"BEQ_Short", "beq.s label\nnop\nlabel: nop", "67 02 4E 71 4E 71"},
+		{"BSR_Short", "bsr.s label\nnop\nlabel: nop", "61 02 4E 71 4E 71"},
 		{"JSR_AbsLong", "jsr $E.l", "4E B9 00 00 00 0E"},
 		{"JMP_Indirect", "jmp (a0)", "4E D0"},
 		{"RTE", "rte", "4E 73"},
@@ -151,6 +151,29 @@ func TestFlowControl_Encodings(t *testing.T) {
 	for _, tc := range tests {
 		assembleAndMatchHex(t, tc.name, tc.src, tc.hex)
 	}
+}
+
+// MOVE immediate must not use MOVEQ unless the long size is requested.
+func TestMoveImmediateSizes(t *testing.T) {
+	tests := []struct {
+		name, src, hex string
+	}{
+		{"MOVE_W_Imm", "move.w #1,d0", "30 3C 00 01"},
+		{"MOVE_B_Imm", "move.b #1,d1", "12 3C 00 01"},
+		{"MOVE_L_Imm_Moveq", "move.l #1,d2", "74 01"},
+	}
+	for _, tc := range tests {
+		assembleAndMatchHex(t, tc.name, tc.src, tc.hex)
+	}
+}
+
+// A short branch cannot encode a zero displacement; explicit .s must fail and
+// the unsuffixed form must be promoted to the word encoding.
+func TestBranchZeroDisplacement(t *testing.T) {
+	if _, err := assembler.Assemble("bra.s next\nnext: nop", 0); err == nil {
+		t.Fatalf("expected bra.s with zero displacement to fail")
+	}
+	assembleAndMatchHex(t, "BRA_ZeroDisplacement", "bra next\nnext: nop", "60 00 00 02 4E 71")
 }
 
 // TestCombinedCodeAndData checks a realistic mixed code and data scenario.

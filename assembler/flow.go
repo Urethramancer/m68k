@@ -47,6 +47,16 @@ func (asm *assembler) getSizeBra(n *Node, pc uint32) uint32 {
 	}
 
 	offset := int32(target) - int32(pc+2)
+	if offset == 0 {
+		// A short branch with a zero displacement is indistinguishable from
+		// the word form's prefix. Pin this branch to the word form; without
+		// it the sizing pass would oscillate as the target shifts.
+		n.forceLong = true
+		return 4
+	}
+	if n.forceLong {
+		return 4
+	}
 	if offset >= -128 && offset <= 127 {
 		return 2 // Fits in a short branch.
 	}
@@ -104,6 +114,9 @@ func assembleBra(mn Mnemonic, operands []Operand, labels map[string]uint32, pc u
 
 	offset := int32(target) - int32(pc+2)
 	if size == 2 {
+		if offset == 0 {
+			return nil, fmt.Errorf("short branch to '%s' would have a zero displacement; use the word form", label)
+		}
 		if offset < -128 || offset > 127 {
 			return nil, fmt.Errorf("short branch to '%s' out of range (%d)", label, offset)
 		}

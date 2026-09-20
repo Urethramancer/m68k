@@ -2,6 +2,7 @@ package assembler_test
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/Urethramancer/m68k/assembler"
@@ -9,7 +10,56 @@ import (
 	"github.com/Urethramancer/m68k/disassembler"
 )
 
-// Basic sanity tests
+// TestDisassembleTargetInsideBogusDecode verifies that a branch target which
+// falls inside the span of a speculative multiword decode is still decoded as
+// code. The bytes form an overlapping instruction: a branch to the nop at
+// address 4, which linear decoding from address 2 would otherwise consume as
+// the immediate word of a move.w.
+func TestDisassembleTargetInsideBogusDecode(t *testing.T) {
+	code := []byte{0x60, 0x02, 0x30, 0x3C, 0x4E, 0x71, 0x4E, 0x75}
+	out, err := disassembler.Disassemble(code)
+	if err != nil {
+		t.Fatalf("disassemble failed: %v", err)
+	}
+	if !strings.Contains(out, "loc_0004:") {
+		t.Fatalf("expected label loc_0004 in output:\n%s", out)
+	}
+	targetDecoded := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "nop" {
+			targetDecoded = true
+		}
+	}
+	if !targetDecoded {
+		t.Fatalf("expected the branch target to be decoded as nop:\n%s", out)
+	}
+
+	var cleaned strings.Builder
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasSuffix(line, ":") {
+			cleaned.WriteString(line + "\n")
+			continue
+		}
+		cleaned.WriteString(strings.TrimLeft(line, " \t") + "\n")
+	}
+	got, err := assembler.Assemble(cleaned.String(), 0)
+	if err != nil {
+		t.Fatalf("reassemble failed: %v\nDisassembly:\n%s", err, out)
+	}
+	if len(got) != len(code) {
+		t.Fatalf("round-trip length mismatch: got %d want %d\n%s", len(got), len(code), out)
+	}
+	for i := range code {
+		if got[i] != code[i] {
+			t.Fatalf("byte mismatch at %d: got 0x%02x want 0x%02x\n%s", i, got[i], code[i], out)
+		}
+	}
+}
+
+// TestSimpleInstructions tests the basic single-word instructions.
 func TestSimpleInstructions(t *testing.T) {
 	tests := []struct {
 		op   uint16
