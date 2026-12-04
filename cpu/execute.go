@@ -9,6 +9,7 @@ func (c *CPU) Execute() error {
 	}
 
 	// Fetch
+	pcBefore := c.PC
 	opcode, err := c.readMemU16(c.PC)
 	if err != nil {
 		return fmt.Errorf("fetch failed: %w", err)
@@ -18,10 +19,12 @@ func (c *CPU) Execute() error {
 	// Decode
 	inst, err := c.Decode(opcode)
 	if err != nil {
+		c.PC = pcBefore
 		return fmt.Errorf("decode failed: %w", err)
 	}
 
 	if inst.Handler == nil {
+		c.PC = pcBefore
 		return fmt.Errorf("no handler for opcode %04X", opcode)
 	}
 

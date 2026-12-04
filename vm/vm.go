@@ -34,7 +34,10 @@ func New(memsize, cachesize int) *VM {
 func (v *VM) Start() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.startLocked()
+}
 
+func (v *VM) startLocked() {
 	if v.done != nil {
 		select {
 		case <-v.done:
@@ -42,6 +45,12 @@ func (v *VM) Start() {
 		default:
 			return
 		}
+	}
+
+	// Drain any stale Quit signal from an earlier stop/pause.
+	select {
+	case <-v.Quit:
+	default:
 	}
 
 	v.lastErr = nil
@@ -53,16 +62,27 @@ func (v *VM) Start() {
 	go func() {
 		defer close(done)
 		for v.running.Load() {
-			err := v.CPU.Execute()
-			if err != nil {
-				v.mu.Lock()
-				v.lastErr = err
-				v.mu.Unlock()
+			v.mu.Lock()
+			if !v.running.Load() || !v.CPU.Running {
+				v.CPU.Running = false
 				v.running.Store(false)
+				v.mu.Unlock()
 				break
 			}
-			if !v.CPU.Running {
+			err := v.CPU.Execute()
+			if err != nil {
+				v.lastErr = err
+				v.CPU.Running = false
 				v.running.Store(false)
+				v.mu.Unlock()
+				break
+			}
+			stopped := !v.CPU.Running
+			if stopped {
+				v.running.Store(false)
+			}
+			v.mu.Unlock()
+			if stopped {
 				break
 			}
 		}
@@ -75,8 +95,9 @@ func (v *VM) Start() {
 
 // Pause halts the VM loop cleanly and waits for the goroutine to exit.
 func (v *VM) Pause() {
-	v.running.Store(false)
 	v.mu.Lock()
+	v.running.Store(false)
+	v.CPU.Running = false
 	done := v.done
 	v.mu.Unlock()
 	if done != nil {
@@ -86,9 +107,19 @@ func (v *VM) Pause() {
 
 // Resume restarts the VM if it is not currently running.
 func (v *VM) Resume() {
-	if !v.running.Load() {
-		v.Start()
+	v.mu.Lock()
+	if v.running.Load() {
+		v.mu.Unlock()
+		return
 	}
+	done := v.done
+	v.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+	v.mu.Lock()
+	v.startLocked()
+	v.mu.Unlock()
 }
 
 // Stop halts the VM and waits for any active execution goroutine to finish.
@@ -109,6 +140,8 @@ func (v *VM) LastError() error {
 
 // LoadCode copies machine code into VM memory at addr and sets PC to addr.
 func (v *VM) LoadCode(addr uint32, code []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if uint64(addr)+uint64(len(code)) > uint64(len(v.CPU.Mem)) {
 		return fmt.Errorf("code (%d bytes) at 0x%08X exceeds memory size (%d bytes)", len(code), addr, len(v.CPU.Mem))
 	}
@@ -170,6 +203,8 @@ func (v *VM) formatSR() string {
 // DumpRegisters prints the current state of the CPU registers to standard output.
 // It provides a formatted view of data, address, and status registers.
 func (v *VM) DumpRegisters() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	c := v.CPU
 	fmt.Println("---------------- CPU STATE ----------------")
 	// Print Data Registers
@@ -200,7 +235,10 @@ func (v *VM) DumpRegisters() {
 
 // DumpMemory prints a hex dump of a memory region.
 func (v *VM) DumpMemory(addr, count uint32) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	fmt.Println("---------------- MEMORY DUMP ----------------")
+	defer fmt.Println("-------------------------------------------")
 	if uint64(addr)+uint64(count) > uint64(len(v.CPU.Mem)) {
 		fmt.Printf("  Address range [0x%08X - 0x%08X] is out of bounds.\n", addr, uint64(addr)+uint64(count))
 		return
@@ -209,11 +247,11 @@ func (v *VM) DumpMemory(addr, count uint32) {
 		return
 	}
 
-	for i := uint32(0); i < count; i += 16 {
-		lineAddr := addr + i
-		lineLen := uint32(16)
-		if count-i < 16 {
-			lineLen = count - i
+	for i := uint64(0); i < uint64(count); i += 16 {
+		lineAddr := uint64(addr) + i
+		lineLen := uint64(16)
+		if uint64(count)-i < 16 {
+			lineLen = uint64(count) - i
 		}
 		data := v.CPU.Mem[lineAddr : lineAddr+lineLen]
 
@@ -231,5 +269,4 @@ func (v *VM) DumpMemory(addr, count uint32) {
 		hexStr := strings.Join(hexPart, " ")
 		fmt.Printf("%08X: %-47s |%s|\n", lineAddr, hexStr, string(asciiPart))
 	}
-	fmt.Println("-------------------------------------------")
 }

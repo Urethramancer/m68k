@@ -36,7 +36,7 @@ func main() {
 
 	err = opt.Parse(os.Args[1:])
 	if err != nil {
-		if opt.GetBool("version") {
+		if opt.GetBool("version") && (err == arg.ErrNoArgs || err == arg.ErrMissingRequired) {
 			fmt.Printf("dis68 %s (%s)\n", version, date)
 			return
 		}

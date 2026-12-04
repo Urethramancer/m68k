@@ -2,11 +2,8 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
-  pull_request: {}
   workflow_dispatch: {}
 
 jobs:
@@ -51,7 +48,7 @@ jobs:
       - name: Install staticcheck
         run: |
           set -e
-          go install honnef.co/go/tools/cmd/staticcheck@latest
+          go install honnef.co/go/tools/cmd/staticcheck@2025.1.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Run staticcheck

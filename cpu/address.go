@@ -49,6 +49,24 @@ func stepSize(size Size, reg uint16) uint32 {
 	return inc
 }
 
+func (c *CPU) evalBriefIndexExt(base uint32, ext uint16) uint32 {
+	disp := int32(int8(ext & 0xFF))
+	idxReg := (ext >> 12) & 7
+	var idxVal uint32
+	if (ext & 0x8000) != 0 {
+		idxVal = c.A[idxReg]
+	} else {
+		idxVal = c.D[idxReg]
+	}
+	var signedIdx int32
+	if (ext & 0x0800) != 0 {
+		signedIdx = int32(idxVal)
+	} else {
+		signedIdx = signExtend16(uint16(idxVal))
+	}
+	return uint32(int32(base) + disp + signedIdx)
+}
+
 // resolveAlterableEA evaluates an alterable effective address once (advancing PC
 // and applying any post-increment / pre-decrement).
 func (c *CPU) resolveAlterableEA(mode, reg uint16, size Size) (resolvedEA, error) {
@@ -64,11 +82,18 @@ func (c *CPU) resolveAlterableEA(mode, reg uint16, size Size) (resolvedEA, error
 		return resolvedEA{addr: c.A[reg]}, nil
 	case ModeAddrPostInc:
 		addr := c.A[reg]
+		if err := c.checkAccess(addr, size); err != nil {
+			return resolvedEA{}, err
+		}
 		c.A[reg] += stepSize(size, reg)
 		return resolvedEA{addr: addr}, nil
 	case ModeAddrPreDec:
-		c.A[reg] -= stepSize(size, reg)
-		return resolvedEA{addr: c.A[reg]}, nil
+		addr := c.A[reg] - stepSize(size, reg)
+		if err := c.checkAccess(addr, size); err != nil {
+			return resolvedEA{}, err
+		}
+		c.A[reg] = addr
+		return resolvedEA{addr: addr}, nil
 	case ModeAddrDisp:
 		w, err := c.readMemU16(c.PC)
 		if err != nil {
@@ -77,6 +102,13 @@ func (c *CPU) resolveAlterableEA(mode, reg uint16, size Size) (resolvedEA, error
 		c.PC += 2
 		addr := uint32(int32(c.A[reg]) + signExtend16(w))
 		return resolvedEA{addr: addr}, nil
+	case ModeAddrIndex:
+		ext, err := c.readMemU16(c.PC)
+		if err != nil {
+			return resolvedEA{}, err
+		}
+		c.PC += 2
+		return resolvedEA{addr: c.evalBriefIndexExt(c.A[reg], ext)}, nil
 	case ModeOther:
 		switch reg {
 		case RegAbsShort:
@@ -85,7 +117,7 @@ func (c *CPU) resolveAlterableEA(mode, reg uint16, size Size) (resolvedEA, error
 				return resolvedEA{}, err
 			}
 			c.PC += 2
-			return resolvedEA{addr: uint32(signExtend16(w))}, nil
+			return resolvedEA{addr: uint32(signExtend16(w)) & 0x00FFFFFF}, nil
 		case RegAbsLong:
 			addr, err := c.readMemU32(c.PC)
 			if err != nil {
@@ -201,6 +233,14 @@ func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
 		c.PC += 2
 		addr := uint32(int32(c.A[reg]) + signExtend16(w))
 		return c.readSizedMem(addr, size)
+	case ModeAddrIndex: // Address Register Indirect with Index
+		ext, err := c.readMemU16(c.PC)
+		if err != nil {
+			return 0, err
+		}
+		c.PC += 2
+		addr := c.evalBriefIndexExt(c.A[reg], ext)
+		return c.readSizedMem(addr, size)
 	case ModeOther: // Miscellaneous modes
 		switch reg {
 		case RegAbsShort: // Absolute Short
@@ -209,7 +249,7 @@ func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
 				return 0, err
 			}
 			c.PC += 2
-			addr := uint32(signExtend16(w))
+			addr := uint32(signExtend16(w)) & 0x00FFFFFF
 			return c.readSizedMem(addr, size)
 		case RegAbsLong: // Absolute Long
 			addr, err := c.readMemU32(c.PC)
@@ -217,6 +257,24 @@ func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
 				return 0, err
 			}
 			c.PC += 4
+			return c.readSizedMem(addr, size)
+		case RegPCDisp: // Program Counter Indirect with Displacement
+			basePC := c.PC
+			w, err := c.readMemU16(c.PC)
+			if err != nil {
+				return 0, err
+			}
+			c.PC += 2
+			addr := uint32(int32(basePC) + signExtend16(w))
+			return c.readSizedMem(addr, size)
+		case RegPCIndex: // Program Counter Indirect with Index
+			basePC := c.PC
+			ext, err := c.readMemU16(c.PC)
+			if err != nil {
+				return 0, err
+			}
+			c.PC += 2
+			addr := c.evalBriefIndexExt(basePC, ext)
 			return c.readSizedMem(addr, size)
 		case RegImmediate: // Immediate
 			switch size {

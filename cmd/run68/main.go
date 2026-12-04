@@ -31,8 +31,8 @@ var (
 func init() {
 	// Dynamically create flags for all 16 general-purpose registers
 	for i := 0; i < 8; i++ {
-		flag.StringVar(&regD[i], fmt.Sprintf("d%d", i), "", "Set initial value for data register D (hex).")
-		flag.StringVar(&regA[i], fmt.Sprintf("a%d", i), "", "Set initial value for address register A (hex).")
+		flag.StringVar(&regD[i], fmt.Sprintf("d%d", i), "", fmt.Sprintf("Set initial value for data register D%d (hex).", i))
+		flag.StringVar(&regA[i], fmt.Sprintf("a%d", i), "", fmt.Sprintf("Set initial value for address register A%d (hex).", i))
 	}
 }
 
@@ -111,7 +111,7 @@ func main() {
 	}
 
 	log.Printf("Loaded %d bytes. Execution starts at 0x%08X", len(code), v.CPU.PC)
-	log.Println("\n--- CPU State Before Execution ---")
+	fmt.Println("\n--- CPU State Before Execution ---")
 	v.DumpRegisters()
 
 	// --- Execution Loop ---
@@ -124,28 +124,30 @@ func main() {
 		pcBefore := v.CPU.PC
 		err := v.CPU.Execute()
 		if err != nil {
-			log.Printf("\n--- CPU State at Failure ---")
+			fmt.Println("\n--- CPU State at Failure ---")
 			v.DumpRegisters()
 			log.Fatalf("\nCPU execution failed after %d instructions: %s at 0x%08X",
 				executedCycles+1, err, pcBefore)
 		}
 	}
 
-	log.Println("\n--- CPU State After Execution ---")
+	fmt.Println("\n--- CPU State After Execution ---")
 	v.DumpRegisters()
 
-	if executedCycles >= *maxCycles {
-		log.Printf("\nExecution finished: Maximum instruction count (%d) reached.", *maxCycles)
-	} else {
-		log.Printf("\nExecution finished successfully after %d instructions.", executedCycles)
+	if v.CPU.Running {
+		log.Fatalf("\nExecution stopped: Maximum instruction count (%d) reached.", *maxCycles)
 	}
+	log.Printf("\nExecution finished successfully after %d instructions.", executedCycles)
 }
 
 func parseHexUint32(s string) (uint32, error) {
 	cleaned := strings.TrimSpace(s)
-	cleaned = strings.TrimPrefix(cleaned, "0x")
-	cleaned = strings.TrimPrefix(cleaned, "0X")
-	cleaned = strings.TrimPrefix(cleaned, "$")
+	switch {
+	case strings.HasPrefix(cleaned, "0x"), strings.HasPrefix(cleaned, "0X"):
+		cleaned = cleaned[2:]
+	case strings.HasPrefix(cleaned, "$"):
+		cleaned = cleaned[1:]
+	}
 	val, err := strconv.ParseUint(cleaned, 16, 32)
 	if err != nil {
 		return 0, err

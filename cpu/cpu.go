@@ -30,36 +30,42 @@ type CPU struct {
 
 // Status register flags.
 const (
-	// SR_C is carry
+	// SRC is the carry flag.
 	SRC = 1 << 0
-	// SR_V is overflow
+	// SRV is the overflow flag.
 	SRV = 1 << 1
-	// SR_Z is zero
+	// SRZ is the zero flag.
 	SRZ = 1 << 2
-	// SR_N is negative
+	// SRN is the negative flag.
 	SRN = 1 << 3
-	// SR_X is extend
+	// SRX is the extend flag.
 	SRX = 1 << 4
-	// SR_I0 is interrupt level 0
+	// SRI0 is interrupt mask bit 0.
 	SRI0 = 1 << 8
-	// SR_I1 is interrupt level 1
+	// SRI1 is interrupt mask bit 1.
 	SRI1 = 1 << 9
-	// SR_I2 is interrupt level 2
+	// SRI2 is interrupt mask bit 2.
 	SRI2 = 1 << 10
-	// SR_S is supervisor state
+	// SRS is the supervisor state flag.
 	SRS = 1 << 13
-	// SR_T is trace mode
+	// SRT is the trace mode flag.
 	SRT = 1 << 15
-	// SRI combines interrupt levels
+	// SRI combines all interrupt mask bits.
 	SRI = SRI0 | SRI1 | SRI2
 )
 
-// New creates a new CPU instance with given memory size.
+// New creates a new CPU instance with given memory size and MC68000 reset SR (supervisor mode, IPL 7).
 func New(memsize, cachesize int) *CPU {
-	cpu := &CPU{
+	if memsize < 0 {
+		memsize = 0
+	}
+	if cachesize < 0 {
+		cachesize = 0
+	}
+	return &CPU{
+		SR:      SRS | SRI,
 		Mem:     make([]byte, memsize),
 		ICache:  make(map[uint32]uint32, cachesize),
 		Running: false,
 	}
-	return cpu
 }

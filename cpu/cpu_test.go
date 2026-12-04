@@ -140,3 +140,57 @@ func TestBytesToWords_DoesNotMutateCaller(t *testing.T) {
 		t.Fatalf("BytesToWords mutated caller's backing array")
 	}
 }
+
+func TestNitpickFixes(t *testing.T) {
+	// Reset SR is supervisor + IPL 7 (0x2700), negative sizes don't panic.
+	cNeg := New(-1, -1)
+	if cNeg.SR != (SRS|SRI) || len(cNeg.Mem) != 0 {
+		t.Fatalf("unexpected reset CPU state: SR=%04X len=%d", cNeg.SR, len(cNeg.Mem))
+	}
+
+	// Out-of-bounds ReadU16/WriteU16 must not panic.
+	if v := cNeg.ReadU16(0); v != 0 {
+		t.Fatalf("expected 0 from OOB ReadU16, got %04X", v)
+	}
+	cNeg.WriteU16(0, 0x1234)
+
+	// Absolute short $8000.W masks to 24-bit 0x00FF8000 in 16 MB RAM.
+	c16 := New(16*1024*1024, 0)
+	c16.Running = true
+	// MOVE.W #$1234, $8000.W -> 31FC 1234 8000
+	copy(c16.Mem, []byte{0x31, 0xFC, 0x12, 0x34, 0x80, 0x00})
+	if err := c16.Execute(); err != nil {
+		t.Fatalf("MOVE.W #$1234,$8000.W failed: %v", err)
+	}
+	if got := c16.ReadU16(0x00FF8000); got != 0x1234 {
+		t.Fatalf("expected 0x1234 at 0x00FF8000, got 0x%04X", got)
+	}
+
+	// PC-relative MOVE.W (2,PC), D0 -> 303A 0002 followed by word 0xBEEF at PC+2+2=4.
+	c := New(64, 0)
+	c.Running = true
+	copy(c.Mem, []byte{0x30, 0x3A, 0x00, 0x02, 0xBE, 0xEF})
+	if err := c.Execute(); err != nil {
+		t.Fatalf("MOVE.W (2,PC),D0 failed: %v", err)
+	}
+	if c.D[0] != 0xBEEF {
+		t.Fatalf("expected D0=0xBEEF, got 0x%08X", c.D[0])
+	}
+
+	// Unaligned word write must return an address error.
+	c.PC = 0
+	copy(c.Mem, []byte{0x31, 0xFC, 0x12, 0x34, 0x00, 0x21}) // MOVE.W #$1234,$0021.W
+	if err := c.Execute(); err == nil {
+		t.Fatalf("expected address error on odd word write")
+	}
+
+	// Decode failure must restore PC to the faulting opcode.
+	c.PC = 16
+	copy(c.Mem[16:], []byte{0x4A, 0xFC}) // ILLEGAL (unimplemented)
+	if err := c.Execute(); err == nil {
+		t.Fatalf("expected decode error")
+	}
+	if c.PC != 16 {
+		t.Fatalf("expected PC=16 after decode failure, got %d", c.PC)
+	}
+}
