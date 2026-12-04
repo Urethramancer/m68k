@@ -18,6 +18,7 @@ var (
 	date    = "unknown"
 
 	// Configuration flags
+	showVersion = flag.Bool("version", false, "Show version information.")
 	loadAddress = flag.String("load", "0", "Load address for binary and assembly files (hex).")
 	pcAddress   = flag.String("pc", "", "Initial program counter (hex), defaults to load address.")
 	maxCycles   = flag.Int("cycles", 1000000, "Maximum number of instructions to execute.")
@@ -38,6 +39,11 @@ func init() {
 func main() {
 	log.SetFlags(0)
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("run68 %s (%s)\n", version, date)
+		return
+	}
 
 	// We need exactly one non-flag argument: the filename
 	if flag.NArg() != 1 {

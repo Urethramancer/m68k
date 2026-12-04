@@ -30,8 +30,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	err = opt.SetOption(arg.GroupDefault, "V", "version", "Show version information", false, false, arg.VarBool, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error setting option: %v\n", err)
+		os.Exit(1)
+	}
+
 	err = opt.Parse(os.Args[1:])
 	if err != nil {
+		if opt.GetBool("version") {
+			fmt.Printf("asm68 %s (%s)\n", version, date)
+			return
+		}
 		if err == arg.ErrNoArgs {
 			opt.PrintHelp()
 			os.Exit(1)
@@ -39,6 +49,11 @@ func main() {
 
 		fmt.Fprintf(os.Stderr, "Error parsing arguments: %v\n", err)
 		os.Exit(1)
+	}
+
+	if opt.GetBool("version") {
+		fmt.Printf("asm68 %s (%s)\n", version, date)
+		return
 	}
 
 	files := opt.GetPosStringSlice("SOURCE")

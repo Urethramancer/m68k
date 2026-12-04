@@ -93,12 +93,6 @@ func parseBranchOffsetOK(tok string) (int32, bool) {
 	return int32(i), true
 }
 
-// parseBranchOffset returns the parsed branch displacement, or 0 on parse failure.
-func parseBranchOffset(tok string) int32 {
-	v, _ := parseBranchOffsetOK(tok)
-	return v
-}
-
 // decodeJmpJsr decodes the JMP and JSR instructions.
 func decodeJmpJsr(op uint16, pc int, code []byte) (string, string, int) {
 	var mn string
