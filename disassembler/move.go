@@ -3,6 +3,7 @@ package disassembler
 import (
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 
 	"github.com/Urethramancer/m68k/cpu"
 )
@@ -51,6 +52,10 @@ func decodeMovem(op uint16, pc int, code []byte) (string, string, int) {
 		return "movem" + size, "?", 0
 	}
 	mask := binary.BigEndian.Uint16(code[pc:])
+	// Register-to-memory MOVEM with predecrement -(An) stores a bit-reversed mask.
+	if !isLoad && ((ea>>3)&7) == 4 {
+		mask = bits.Reverse16(mask)
+	}
 
 	eaText, used := DecodeEA(ea, pc+2, code, 0)
 	regList := movemMaskToList(mask)

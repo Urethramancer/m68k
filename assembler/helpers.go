@@ -103,20 +103,7 @@ func (asm *assembler) encodeEA(op Operand, size cpu.Size) (uint16, []uint16, err
 			if err != nil {
 				return 0, nil, fmt.Errorf("can't parse immediate value '%s': %w", op.Raw, err)
 			}
-
-			switch size {
-			case cpu.SizeByte:
-				// Byte immediates are stored in the low-order byte of a word.
-				exts = append(exts, uint16(val&0xFF))
-			case cpu.SizeWord:
-				exts = append(exts, uint16(val))
-			case cpu.SizeLong:
-				// Long immediates require two extension words.
-				exts = append(exts, uint16(val>>16), uint16(val))
-			default:
-				// Default to word size if not specified.
-				exts = append(exts, uint16(val))
-			}
+			exts = append(exts, encodeImmediateWords(val, size)...)
 
 		default:
 			return 0, nil, fmt.Errorf("invalid ModeOther subtype: %d", op.Register)
@@ -129,12 +116,21 @@ func (asm *assembler) encodeEA(op Operand, size cpu.Size) (uint16, []uint16, err
 	return word, exts, nil
 }
 
-// reverseMovemMask reverses MOVEM bit ordering correctly.
-// Each 8-bit register group (D0–D7, A0–A7) is reversed independently.
+// encodeImmediateWords encodes an immediate constant as 1 or 2 extension words
+// according to the MC68000 operation size.
+func encodeImmediateWords(val int64, size cpu.Size) []uint16 {
+	switch size {
+	case cpu.SizeByte:
+		return []uint16{uint16(val & 0xFF)}
+	case cpu.SizeLong:
+		return []uint16{uint16(val >> 16), uint16(val)}
+	default:
+		return []uint16{uint16(val)}
+	}
+}
+
+// reverseMovemMask reverses all 16 bits of a MOVEM register mask for pre-decrement
+// addressing: bit 15 = D0 ... bit 8 = D7, bit 7 = A0 ... bit 0 = A7.
 func reverseMovemMask(mask uint16) uint16 {
-	d := uint8(mask & 0xFF)
-	a := uint8((mask >> 8) & 0xFF)
-	d = bits.Reverse8(d)
-	a = bits.Reverse8(a)
-	return uint16(a)<<8 | uint16(d)
+	return bits.Reverse16(mask)
 }

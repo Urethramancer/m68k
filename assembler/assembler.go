@@ -11,6 +11,8 @@ import (
 )
 
 const (
+	// RegRegList is a placeholder register value indicating a MOVEM register list.
+	RegRegList = 0xFD
 	// RegLabel is a placeholder register value indicating a label to be resolved.
 	RegLabel = 0xFE
 	// RegStatus is a placeholder register value indicating a status register (SR/CCR/USP).
@@ -85,12 +87,21 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 			dirName := strings.TrimPrefix(strings.ToLower(n.Parts[0]), ".")
 			switch dirName {
 			case "org":
-				addr, _ := asm.parseConstant(n.Parts[1])
+				if len(n.Parts) < 2 {
+					return nil, fmt.Errorf("org requires an address operand")
+				}
+				addr, err := asm.parseConstant(n.Parts[1])
+				if err != nil {
+					return nil, fmt.Errorf("invalid org address '%s': %w", n.Parts[1], err)
+				}
+				if addr < 0 || uint32(addr) < baseAddress {
+					return nil, fmt.Errorf("org address 0x%X is below base address 0x%X", addr, baseAddress)
+				}
 				pc = uint32(addr)
 				asm.outputPos = pc - baseAddress
 				continue // ORG emits no code itself
 			case "even":
-				if asm.outputPos%2 != 0 {
+				if pc%2 != 0 {
 					out = append(out, 0x00)
 					asm.outputPos++
 					pc++
@@ -148,13 +159,17 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 			dirName := strings.TrimPrefix(strings.ToLower(n.Parts[0]), ".")
 			switch dirName {
 			case "org":
+				if len(n.Parts) < 2 {
+					return false, fmt.Errorf("org requires an address operand")
+				}
 				addr, err := asm.parseConstant(n.Parts[1])
 				if err != nil {
 					return false, err
 				}
+				if addr < 0 || uint32(addr) < asm.baseAddress {
+					return false, fmt.Errorf("org address 0x%X is below base address 0x%X", addr, asm.baseAddress)
+				}
 				pc = uint32(addr)
-				continue
-			case "equ":
 				continue
 			}
 			// For all other directives, get their size.
@@ -167,10 +182,17 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 			// Use getSizeBra for accurate branch sizing.
 			if isBranchMnemonic(n.Mnemonic.Value) {
 				size = asm.getSizeBra(n, pc)
+			} else if strings.HasPrefix(n.Mnemonic.Value, "db") {
+				// DBcc is always 4 bytes (opword + 16-bit displacement).
+				size = 4
 			} else {
-				// For other instructions, generate to find size, assuming worst-case for errors.
-				words, _ := asm.generateInstructionCode(n, pc, false)
-				size = uint32(len(words) * 2)
+				// For other instructions, generate to find size.
+				words, err := asm.generateInstructionCode(n, pc, false)
+				if err != nil {
+					size = 2
+				} else {
+					size = uint32(len(words) * 2)
+				}
 			}
 		}
 
@@ -206,14 +228,21 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 				continue
 			}
 
-			// The M68k calculates PC-relative offsets from the address of the extension word,
-			// which is always the instruction's address (pc) + 2.
+			// The M68k calculates PC-relative offsets from the address of the displacement
+			// extension word. Normally that is pc + 2, except for instructions that emit an
+			// extra extension word (register mask or static bit number) before the EA.
 			offsetPC := pc + 2
+			mnLower := strings.ToLower(n.Mnemonic.Value)
+			if mnLower == "movem" {
+				offsetPC = pc + 4
+			} else if (mnLower == "btst" || mnLower == "bchg" || mnLower == "bclr" || mnLower == "bset") &&
+				len(operands) == 2 && operands[0].IsImmediate() {
+				offsetPC = pc + 4
+			}
 			offset := int32(target) - int32(offsetPC)
 
-			if isBranchMnemonic(n.Mnemonic.Value) {
-				// Branches are a special case. Their logic is handled entirely within
-				// assembleFlow, which calculates its own offset. We don't modify the operand here.
+			if isBranchMnemonic(n.Mnemonic.Value) || strings.HasPrefix(mnLower, "db") {
+				// Branches and DBcc calculate their own PC-relative displacement in assembleFlow/assembleDbcc.
 				continue
 			}
 
@@ -268,7 +297,7 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 		return asm.assembleBcd(n.Mnemonic, operands)
 	case "clr", "neg", "negx", "swap", "ext", "tas", "exg", "reset", "stop", "nop", "illegal":
 		return asm.assembleMisc(n.Mnemonic, operands)
-	case "btst", "bset", "bclr", "bchg", "lsl", "lsr", "asl", "asr", "rol", "ror":
+	case "btst", "bset", "bclr", "bchg", "lsl", "lsr", "asl", "asr", "rol", "ror", "roxl", "roxr":
 		return asm.assembleBitwise(n.Mnemonic, operands)
 	case "trap", "trapv":
 		return asm.assembleTrap(n.Mnemonic, operands)
@@ -308,13 +337,13 @@ func pcRelativeAllowed(mn Mnemonic, index, count int) bool {
 	return index < count-1
 }
 
-// isBranchMnemonic checks if an instruction is a form of branch.
+// isBranchMnemonic checks if an instruction is a variable-size branch (BRA/BSR/Bcc).
 func isBranchMnemonic(val string) bool {
 	switch val {
 	case "bra", "bsr", "bhi", "bls", "bcc", "bcs", "bne", "beq", "bvc", "bvs", "bpl", "bmi", "bge", "blt", "bgt", "ble":
 		return true
 	default:
-		return strings.HasPrefix(val, "db")
+		return false
 	}
 }
 

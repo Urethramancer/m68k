@@ -101,7 +101,7 @@ func (asm *assembler) parseOperand(s string) (Operand, error) {
 	// These look like "d0-d3/a0/a6" and are not valid general operands but are
 	// accepted as raw operands for MOVEM parsing later.
 	if strings.Contains(s, "/") || strings.Contains(s, "-") {
-		op := Operand{Raw: s, Mode: cpu.ModeOther}
+		op := Operand{Raw: s, Mode: cpu.ModeOther, Register: RegRegList}
 		return op, nil
 	}
 
@@ -272,7 +272,9 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 		if err != nil {
 			return op, false, err
 		}
-		if val <= 0xFFFF {
+		// Absolute short (xxx).W is sign-extended to 32 bits on MC68000,
+		// so only addresses in [-32768, 0x7FFF] fit without sign-extension distortion.
+		if val >= -32768 && val <= 0x7FFF {
 			op.Mode = cpu.ModeOther
 			op.Register = cpu.RegAbsShort
 			op.ExtensionWords = []uint16{uint16(val)}

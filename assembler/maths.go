@@ -29,8 +29,6 @@ func (asm *assembler) assembleMath(mn Mnemonic, operands []Operand) ([]uint16, e
 		return asm.assembleMul(mn, operands)
 	case "divs", "divu":
 		return asm.assembleDiv(mn, operands)
-	case "neg", "negx":
-		return asm.assembleMisc(mn, operands)
 	}
 	return nil, fmt.Errorf("unknown math instruction: %s", mn.Value)
 }
@@ -50,6 +48,7 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 		return nil, fmt.Errorf("%s requires 2 operands", strings.ToUpper(mn.Value))
 	}
 	src, dst := operands[0], operands[1]
+	mnLower := strings.ToLower(mn.Value)
 
 	// Set opcodes based on the operation type
 	var opq, opi, opa, op uint16
@@ -59,8 +58,22 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 		opq, opi, opa, op = cpu.OPSUBQ, cpu.OPSUBI, cpu.OPSUBA, cpu.OPSUB
 	}
 
-	// ADDQ/SUBQ optimization
-	if asm.isQuickImmediate(src) {
+	// Explicit ADDQ/SUBQ must have immediate 1..8.
+	isExplicitQ := mnLower == "addq" || mnLower == "subq"
+	isExplicitI := mnLower == "addi" || mnLower == "subi"
+	isExplicitA := mnLower == "adda" || mnLower == "suba"
+
+	if isExplicitQ {
+		if !asm.isQuickImmediate(src) {
+			return nil, fmt.Errorf("%s requires an immediate value between 1 and 8", strings.ToUpper(mnLower))
+		}
+	}
+
+	// ADDQ/SUBQ (explicit, or implicit optimization for ADD/SUB #1..8)
+	if isExplicitQ || (!isExplicitI && !isExplicitA && asm.isQuickImmediate(src)) {
+		if dst.Mode == cpu.ModeAddr && mn.Size == cpu.SizeByte {
+			return nil, fmt.Errorf("%s on address register cannot be byte-sized", strings.ToUpper(mnLower))
+		}
 		opword := opq
 		val, _ := asm.parseConstant(src.Raw)
 		data := uint16(val)
@@ -83,8 +96,35 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 		return append([]uint16{opword}, ext...), nil
 	}
 
-	// ADDI/SUBI (immediate source)
-	if src.IsImmediate() {
+	// ADDA/SUBA (explicit, or ADD/SUB targeting an address register — must precede ADDI/SUBI)
+	if isExplicitA || (!isExplicitI && dst.Mode == cpu.ModeAddr) {
+		if dst.Mode != cpu.ModeAddr {
+			return nil, fmt.Errorf("%s destination must be an address register", strings.ToUpper(mnLower))
+		}
+		opword := opa
+		var err error
+		opword, err = setOpwordSize(opword, mn.Size, SizeBitsAddr)
+		if err != nil {
+			return nil, err
+		}
+		opword |= (dst.Register << 9)
+
+		eaBits, ext, err := asm.encodeEA(src, mn.Size)
+		if err != nil {
+			return nil, err
+		}
+		opword |= eaBits
+		return append([]uint16{opword}, ext...), nil
+	}
+
+	// ADDI/SUBI (immediate source; destination cannot be An on MC68000)
+	if isExplicitI || src.IsImmediate() {
+		if !src.IsImmediate() {
+			return nil, fmt.Errorf("%s source must be immediate", strings.ToUpper(mnLower))
+		}
+		if dst.Mode == cpu.ModeAddr {
+			return nil, fmt.Errorf("%s destination cannot be an address register (use ADDA/SUBA)", strings.ToUpper(mnLower))
+		}
 		opword := opi
 		var err error
 		opword, err = setOpwordSize(opword, mn.Size, SizeBitsSingleOp)
@@ -103,33 +143,8 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 			return nil, err
 		}
 
-		var immExt []uint16
-		switch mn.Size {
-		case cpu.SizeLong:
-			immExt = []uint16{uint16(val >> 16), uint16(val)}
-		default: // .b or .w
-			immExt = []uint16{uint16(val)}
-		}
-
+		immExt := encodeImmediateWords(val, mn.Size)
 		return append([]uint16{opword}, append(immExt, ext...)...), nil
-	}
-
-	// ADDA/SUBA (destination is address register)
-	if dst.Mode == cpu.ModeAddr {
-		opword := opa
-		var err error
-		opword, err = setOpwordSize(opword, mn.Size, SizeBitsAddr)
-		if err != nil {
-			return nil, err
-		}
-		opword |= (dst.Register << 9)
-
-		eaBits, ext, err := asm.encodeEA(src, mn.Size)
-		if err != nil {
-			return nil, err
-		}
-		opword |= eaBits
-		return append([]uint16{opword}, ext...), nil
 	}
 
 	// Standard ADD/SUB (register or memory destination)
@@ -144,9 +159,15 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 	var ext []uint16
 
 	if dst.Mode == cpu.ModeData {
+		if src.Mode == cpu.ModeAddr && mn.Size == cpu.SizeByte {
+			return nil, fmt.Errorf("%s.b with address register source is illegal", strings.ToUpper(mnLower))
+		}
 		opword |= (dst.Register << 9)
 		eaBits, ext, err = asm.encodeEA(src, mn.Size)
 	} else {
+		if src.Mode != cpu.ModeData {
+			return nil, fmt.Errorf("%s with memory destination requires a data register source", strings.ToUpper(mnLower))
+		}
 		opword |= 0x0100 // direction bit: Dn to EA
 		opword |= (src.Register << 9)
 		eaBits, ext, err = asm.encodeEA(dst, mn.Size)

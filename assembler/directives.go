@@ -39,6 +39,9 @@ func (asm *assembler) getDirectiveSize(n *Node, pc uint32) (uint32, error) {
 		if err != nil {
 			return 0, fmt.Errorf("invalid count for %s: %v", n.Parts[0], err)
 		}
+		if count < 0 {
+			return 0, fmt.Errorf("negative count for %s: %d", n.Parts[0], count)
+		}
 		elementSize := getElementSize(dir)
 		return uint32(count) * elementSize, nil
 
@@ -77,6 +80,9 @@ func (asm *assembler) generateDirectiveCode(n *Node) ([]byte, error) {
 		count, err := asm.parseConstant(n.Parts[1])
 		if err != nil {
 			return nil, fmt.Errorf("invalid count for %s: %v", n.Parts[0], err)
+		}
+		if count < 0 {
+			return nil, fmt.Errorf("negative count for %s: %d", n.Parts[0], count)
 		}
 		elementSize := getElementSize(dir)
 		byteSize := uint32(count) * elementSize

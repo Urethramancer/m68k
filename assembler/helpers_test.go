@@ -56,14 +56,28 @@ func TestShiftRotate_RegisterImmediateEncoding(t *testing.T) {
 
 func TestShiftRotate_MemoryFormEncoding(t *testing.T) {
 	asm := newAssembler()
-	mn := Mnemonic{Value: "lsl", Size: cpu.SizeWord}
-	op := Operand{Mode: cpu.ModeAddrInd, Register: 0}
-	words, err := asm.assembleShiftRotate(mn, []Operand{op})
-	if err != nil {
-		t.Fatalf("assembleShiftRotate memory form failed: %v", err)
+	cases := []struct {
+		mn   string
+		want uint16
+	}{
+		{"asr", 0xE0D0},
+		{"asl", 0xE1D0},
+		{"lsr", 0xE2D0},
+		{"lsl", 0xE3D0},
+		{"roxr", 0xE4D0},
+		{"roxl", 0xE5D0},
+		{"ror", 0xE6D0},
+		{"rol", 0xE7D0},
 	}
-	if len(words) < 1 {
-		t.Fatalf("expected at least 1 word for memory form, got %d", len(words))
+	op := Operand{Mode: cpu.ModeAddrInd, Register: 0}
+	for _, tc := range cases {
+		words, err := asm.assembleShiftRotate(Mnemonic{Value: tc.mn, Size: cpu.SizeWord}, []Operand{op})
+		if err != nil {
+			t.Fatalf("%s (a0) failed: %v", tc.mn, err)
+		}
+		if len(words) != 1 || words[0] != tc.want {
+			t.Fatalf("%s (a0): got %04X, want %04X", tc.mn, words, tc.want)
+		}
 	}
 }
 

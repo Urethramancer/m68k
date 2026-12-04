@@ -23,21 +23,28 @@ func (asm *assembler) assembleMovem(mn Mnemonic, operands []Operand) ([]uint16, 
 		return nil, fmt.Errorf("MOVEM only supports .W or .L sizes")
 	}
 
+	// Determine direction by checking which operand is a valid register list.
+	_, srcErr := parseMovemList(src.Raw)
+	_, dstErr := parseMovemList(dst.Raw)
+
 	// MOVEM <reglist>, <ea> — store
-	if strings.Contains(src.Raw, "/") || strings.Contains(src.Raw, "-") {
+	if srcErr == nil && dstErr != nil {
 		return asm.assembleMovemStore(src, dst, sz)
 	}
 
 	// MOVEM <ea>, <reglist> — load
-	if strings.Contains(dst.Raw, "/") || strings.Contains(dst.Raw, "-") {
+	if dstErr == nil && srcErr != nil {
 		return asm.assembleMovemLoad(src, dst, sz)
 	}
 
-	return nil, fmt.Errorf("invalid MOVEM syntax: must include register list")
+	return nil, fmt.Errorf("invalid MOVEM syntax: must include a valid register list and memory operand")
 }
 
 // Store form: MOVEM <reglist>, <ea>
 func (asm *assembler) assembleMovemStore(src Operand, dst Operand, sz cpu.Size) ([]uint16, error) {
+	if !isValidMovemStoreEA(dst) {
+		return nil, fmt.Errorf("invalid destination addressing mode for MOVEM: %s", dst.Raw)
+	}
 	regmask, err := parseMovemList(src.Raw)
 	if err != nil {
 		return nil, err
@@ -66,6 +73,9 @@ func (asm *assembler) assembleMovemStore(src Operand, dst Operand, sz cpu.Size) 
 
 // Load form: MOVEM <ea>, <reglist>
 func (asm *assembler) assembleMovemLoad(src Operand, dst Operand, sz cpu.Size) ([]uint16, error) {
+	if !isValidMovemLoadEA(src) {
+		return nil, fmt.Errorf("invalid source addressing mode for MOVEM: %s", src.Raw)
+	}
 	regmask, err := parseMovemList(dst.Raw)
 	if err != nil {
 		return nil, err
@@ -87,6 +97,31 @@ func (asm *assembler) assembleMovemLoad(src Operand, dst Operand, sz cpu.Size) (
 	return append([]uint16{opword, regmask}, srcExt...), nil
 }
 
+// isValidMovemStoreEA checks MC68000 control alterable modes plus -(An).
+func isValidMovemStoreEA(op Operand) bool {
+	switch op.Mode {
+	case cpu.ModeAddrInd, cpu.ModeAddrPreDec, cpu.ModeAddrDisp, cpu.ModeAddrIndex:
+		return true
+	case cpu.ModeOther:
+		return op.Register == cpu.ModeAbsShort || op.Register == cpu.ModeAbsLong
+	default:
+		return false
+	}
+}
+
+// isValidMovemLoadEA checks MC68000 control modes plus (An)+.
+func isValidMovemLoadEA(op Operand) bool {
+	switch op.Mode {
+	case cpu.ModeAddrInd, cpu.ModeAddrPostInc, cpu.ModeAddrDisp, cpu.ModeAddrIndex:
+		return true
+	case cpu.ModeOther:
+		return op.Register == cpu.ModeAbsShort || op.Register == cpu.ModeAbsLong ||
+			op.Register == cpu.ModePCRelative || op.Register == cpu.RegPCIndex
+	default:
+		return false
+	}
+}
+
 // Parse register list (e.g. "d0-d3/a1/a3")
 func parseMovemList(list string) (uint16, error) {
 	var mask uint16
@@ -101,6 +136,11 @@ func parseMovemList(list string) (uint16, error) {
 		if strings.Contains(p, "-") {
 			rng := strings.Split(p, "-")
 			if len(rng) != 2 {
+				return 0, fmt.Errorf("invalid MOVEM range: %s", p)
+			}
+			rng[0] = strings.TrimSpace(rng[0])
+			rng[1] = strings.TrimSpace(rng[1])
+			if len(rng[0]) == 0 || len(rng[1]) == 0 {
 				return 0, fmt.Errorf("invalid MOVEM range: %s", p)
 			}
 
@@ -126,6 +166,10 @@ func parseMovemList(list string) (uint16, error) {
 			}
 			mask |= 1 << idx
 		}
+	}
+
+	if mask == 0 {
+		return 0, fmt.Errorf("empty MOVEM register list")
 	}
 
 	return mask, nil

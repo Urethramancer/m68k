@@ -146,8 +146,8 @@ func TestAddqSubq(t *testing.T) {
 func TestMovem(t *testing.T) {
 	// Opcode for: movem.l <reglist>,-(a7)
 	op := uint16(0x48E7)
-	// Register mask for d0-d5, which is 0x003F
-	code := []byte{0x00, 0x3F}
+	// Pre-decrement register mask for d0-d5 (reversed 16-bit mask: bit 15=D0..bit 10=D5 => 0xFC00)
+	code := []byte{0xFC, 0x00}
 
 	mn, ops, used := disassembler.Decode(op, 0, code)
 

@@ -11,12 +11,20 @@ import (
 // Bitwise Instruction Tables
 //
 
-// ShiftRotateType contains shift/rotate opcode type bits (added to base opcode).
+// ShiftRotateType contains shift/rotate register-form opcode type bits (added to base opcode).
 var ShiftRotateType = map[string]uint16{
 	"asr": 0x0000, "asl": 0x0100,
 	"lsr": 0x0008, "lsl": 0x0108,
+	"roxr": 0x0010, "roxl": 0x0110,
 	"ror": 0x0018, "rol": 0x0118,
-	"roxr": 0x0010, "roxl": 0x0110, // Add these
+}
+
+// shiftRotateMemType contains shift/rotate memory-form opcode type bits (bits 10–8).
+var shiftRotateMemType = map[string]uint16{
+	"asr": 0x0000, "asl": 0x0100,
+	"lsr": 0x0200, "lsl": 0x0300,
+	"roxr": 0x0400, "roxl": 0x0500,
+	"ror": 0x0600, "rol": 0x0700,
 }
 
 // BitwiseSize contains size bits for shift/rotate register forms.
@@ -33,7 +41,7 @@ var BitwiseSize = map[cpu.Size]uint16{
 // assembleBitwise handles all shift, rotate, and bit manipulation instructions.
 func (asm *assembler) assembleBitwise(mn Mnemonic, operands []Operand) ([]uint16, error) {
 	switch strings.ToLower(mn.Value) {
-	case "asl", "asr", "lsl", "lsr", "rol", "ror":
+	case "asl", "asr", "lsl", "lsr", "rol", "ror", "roxl", "roxr":
 		return asm.assembleShiftRotate(mn, operands)
 	case "btst", "bset", "bclr", "bchg":
 		return asm.assembleBitManipulation(mn, operands)
@@ -46,7 +54,7 @@ func (asm *assembler) assembleBitwise(mn Mnemonic, operands []Operand) ([]uint16
 // Shift / Rotate
 //
 
-// assembleShiftRotate encodes ASL/ASR, LSL/LSR, ROL/ROR.
+// assembleShiftRotate encodes ASL/ASR, LSL/LSR, ROL/ROR, ROXL/ROXR.
 // Supports both register and memory forms:
 //
 //	Register form: <op> #imm,Dy  or  <op> Dx,Dy
@@ -54,15 +62,14 @@ func (asm *assembler) assembleBitwise(mn Mnemonic, operands []Operand) ([]uint16
 func (asm *assembler) assembleShiftRotate(mn Mnemonic, operands []Operand) ([]uint16, error) {
 	opword := uint16(cpu.OPShiftRotateBase)
 	mnLower := strings.ToLower(mn.Value)
-	opword |= ShiftRotateType[mnLower]
 
 	switch len(operands) {
-	// Memory form
+	// Memory form: 1110 0 tt d 11 eeeeee
 	case 1:
 		if mn.Size != cpu.SizeWord && mn.Size != 0 {
 			return nil, fmt.Errorf("%s on memory must be word-sized", mn.Value)
 		}
-		opword |= 0x00C0 // Set memory form bits
+		opword |= shiftRotateMemType[mnLower] | 0x00C0
 		dst := operands[0]
 
 		eaBits, ext, err := asm.encodeEA(dst, cpu.SizeWord)
@@ -72,8 +79,9 @@ func (asm *assembler) assembleShiftRotate(mn Mnemonic, operands []Operand) ([]ui
 		opword |= eaBits
 		return append([]uint16{opword}, ext...), nil
 
-	// Register form
+	// Register form: 1110 ccc/r d sz i/r tt rrr
 	case 2:
+		opword |= ShiftRotateType[mnLower]
 		src, dst := operands[0], operands[1]
 		if dst.Mode != cpu.ModeData {
 			return nil, fmt.Errorf("destination of %s must be a data register", mn.Value)
@@ -86,7 +94,10 @@ func (asm *assembler) assembleShiftRotate(mn Mnemonic, operands []Operand) ([]ui
 		}
 
 		if src.IsImmediate() {
-			count, _ := asm.parseConstant(src.Raw)
+			count, err := asm.parseConstant(src.Raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid shift/rotate count '%s': %w", src.Raw, err)
+			}
 			if count < 1 || count > 8 {
 				return nil, fmt.Errorf("immediate shift/rotate count must be between 1 and 8")
 			}

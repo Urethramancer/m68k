@@ -35,10 +35,13 @@ func (asm *assembler) assembleLogicalImmediate(baseOpcode uint16, mn Mnemonic, s
 	}
 	opword |= eaBits
 
-	words := []uint16{opword}
-	if len(src.ExtensionWords) > 0 {
-		words = append(words, src.ExtensionWords...)
+	val, err := asm.parseConstant(src.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid immediate value '%s': %w", src.Raw, err)
 	}
+
+	words := []uint16{opword}
+	words = append(words, encodeImmediateWords(val, mn.Size)...)
 	if len(eaExt) > 0 {
 		words = append(words, eaExt...)
 	}

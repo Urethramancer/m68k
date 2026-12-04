@@ -24,13 +24,29 @@ func TestAddI_ImmediateSizeWord(t *testing.T) {
 	asm := newAssembler()
 	mn := Mnemonic{Value: "addi", Size: cpu.SizeWord}
 	op1 := Operand{Raw: "#$1234", Mode: cpu.ModeOther, Register: cpu.RegImmediate}
-	op2 := Operand{Mode: cpu.ModeAddr, Register: 1}
+	op2 := Operand{Mode: cpu.ModeData, Register: 1}
 	words, err := asm.assembleAdd(mn, []Operand{op1, op2})
 	if err != nil {
 		t.Fatalf("assembleAdd immediate failed: %v", err)
 	}
-	if len(words) < 2 {
-		t.Fatalf("expected at least 2 words for addi with immediate ext, got %d", len(words))
+	if len(words) != 2 || words[0] != 0x0641 || words[1] != 0x1234 {
+		t.Fatalf("expected [0641 1234], got %04X", words)
+	}
+
+	// ADDI to An is illegal on MC68000.
+	opAddr := Operand{Mode: cpu.ModeAddr, Register: 1}
+	if _, err := asm.assembleAdd(mn, []Operand{op1, opAddr}); err == nil {
+		t.Fatalf("expected addi to An to fail")
+	}
+
+	// ADDA.W #$1234, A1 must encode ADDA (0xD2FC 0x1234), not ADDI.
+	mnAdda := Mnemonic{Value: "adda", Size: cpu.SizeWord}
+	words, err = asm.assembleAdd(mnAdda, []Operand{op1, opAddr})
+	if err != nil {
+		t.Fatalf("assembleAdd adda immediate failed: %v", err)
+	}
+	if len(words) != 2 || words[0] != 0xD2FC || words[1] != 0x1234 {
+		t.Fatalf("expected ADDA.W #$1234,A1 => [D2FC 1234], got %04X", words)
 	}
 }
 

@@ -47,19 +47,42 @@ func TestParseMovemList_CrossGroupError(t *testing.T) {
 
 func TestAssembleMovemStore_PreDecReversal(t *testing.T) {
 	asm := newAssembler()
-	// Simulate MOVEM d0-d3, -(A7)
+	// MOVEM.W d0-d3, -(a7) => 0x48A7 0xF000 (bit 15=D0..bit 12=D3)
 	src := Operand{Raw: "d0-d3"}
 	dst := Operand{Raw: "-(a7)", Mode: cpu.ModeAddrPreDec, Register: 7}
 	words, err := asm.assembleMovem(mnWithSize("movem", cpu.SizeWord), []Operand{src, dst})
 	if err != nil {
 		t.Fatalf("assembleMovem failed: %v", err)
 	}
-	if len(words) < 2 {
-		t.Fatalf("expected at least 2 words, got %d", len(words))
+	if len(words) != 2 || words[0] != 0x48A7 || words[1] != 0xF000 {
+		t.Fatalf("expected [48A7 F000], got %04X", words)
 	}
-	// For pre-decrement the mask should be reversed (bits reversed across D and A groups).
-	// We only check that the second word is non-zero and of uint16 type implicitly.
-	_ = words[1]
+
+	// Single register store to -(a7) and negative displacement load.
+	code, err := Assemble("movem.l d0,-(a7)\nmovem.l -4(a6),d0-d3\nmovem.l (a0)+,d0", 0)
+	if err != nil {
+		t.Fatalf("Assemble movem forms failed: %v", err)
+	}
+	// movem.l d0,-(a7): 48E7 8000
+	// movem.l -4(a6),d0-d3: 4CEE 000F FFFC
+	// movem.l (a0)+,d0: 4CD8 0001
+	want := []byte{0x48, 0xE7, 0x80, 0x00, 0x4C, 0xEE, 0x00, 0x0F, 0xFF, 0xFC, 0x4C, 0xD8, 0x00, 0x01}
+	if len(code) != len(want) {
+		t.Fatalf("got % X, want % X", code, want)
+	}
+	for i := range want {
+		if code[i] != want[i] {
+			t.Fatalf("mismatch at %d: got % X, want % X", i, code, want)
+		}
+	}
+
+	// Malformed range must error, not panic.
+	if _, err := parseMovemList("-d0"); err == nil {
+		t.Fatalf("expected error for malformed range -d0")
+	}
+	if _, err := parseMovemList("d0-"); err == nil {
+		t.Fatalf("expected error for malformed range d0-")
+	}
 }
 
 func mnWithSize(name string, sz cpu.Size) Mnemonic {

@@ -107,9 +107,14 @@ func (asm *assembler) assembleCmpi(mn Mnemonic, src, dst Operand) ([]uint16, err
 	}
 	opword |= eaBits
 
+	val, err := asm.parseConstant(src.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid immediate value '%s': %w", src.Raw, err)
+	}
+
 	// Combine: opcode + immediate + EA extensions
 	words := []uint16{opword}
-	words = append(words, src.ExtensionWords...)
+	words = append(words, encodeImmediateWords(val, mn.Size)...)
 	words = append(words, eaExt...)
 
 	return words, nil
