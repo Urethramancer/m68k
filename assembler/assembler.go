@@ -23,7 +23,6 @@ const (
 type assembler struct {
 	symbols     map[string]int64
 	labels      map[string]uint32
-	outputPos   uint32
 	baseAddress uint32
 }
 
@@ -75,7 +74,6 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 	// Final Code Generation Pass
 	var out []byte
 	pc := baseAddress
-	asm.outputPos = 0
 
 	for _, n := range nodes {
 		if n.Type == NodeLabel {
@@ -94,19 +92,24 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				if err != nil {
 					return nil, fmt.Errorf("invalid org address '%s': %w", n.Parts[1], err)
 				}
-				if addr < 0 || uint32(addr) < baseAddress {
-					return nil, fmt.Errorf("org address 0x%X is below base address 0x%X", addr, baseAddress)
+				if addr < 0 || addr > 0xFFFFFFFF || uint32(addr) < baseAddress {
+					return nil, fmt.Errorf("org address 0x%X is out of range (base 0x%X)", addr, baseAddress)
 				}
-				pc = uint32(addr)
-				asm.outputPos = pc - baseAddress
-				continue // ORG emits no code itself
+				target := uint32(addr)
+				if target < pc {
+					return nil, fmt.Errorf("org address 0x%X moves backwards from current PC 0x%X", target, pc)
+				}
+				if len(out) > 0 && target > pc {
+					out = append(out, make([]byte, target-pc)...)
+				}
+				pc = target
+				continue
 			case "even":
 				if pc%2 != 0 {
 					out = append(out, 0x00)
-					asm.outputPos++
 					pc++
 				}
-				continue // EVEN emits at most one byte
+				continue
 			default:
 				// For data-emitting directives, generate bytes directly.
 				bytes, err := asm.generateDirectiveCode(n)
@@ -115,11 +118,13 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				}
 				if len(bytes) > 0 {
 					out = append(out, bytes...)
-					asm.outputPos += uint32(len(bytes))
 					pc += uint32(len(bytes))
 				}
 			}
 		} else {
+			if pc%2 != 0 {
+				return nil, fmt.Errorf("instruction '%v' at odd address 0x%X (add .even directive)", n.Parts, pc)
+			}
 			// For instructions, generate words and convert to bytes.
 			words, err := asm.generateInstructionCode(n, pc, true)
 			if err != nil {
@@ -129,7 +134,6 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 			if len(words) > 0 {
 				bytes := cpu.WordsToBytes(words)
 				out = append(out, bytes...)
-				asm.outputPos += uint32(len(bytes))
 				pc += uint32(len(bytes))
 			}
 		}
@@ -166,8 +170,11 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 				if err != nil {
 					return false, err
 				}
-				if addr < 0 || uint32(addr) < asm.baseAddress {
-					return false, fmt.Errorf("org address 0x%X is below base address 0x%X", addr, asm.baseAddress)
+				if addr < 0 || addr > 0xFFFFFFFF || uint32(addr) < asm.baseAddress {
+					return false, fmt.Errorf("org address 0x%X is out of range (base 0x%X)", addr, asm.baseAddress)
+				}
+				if uint32(addr) < pc {
+					return false, fmt.Errorf("org address 0x%X moves backwards from current PC 0x%X", uint32(addr), pc)
 				}
 				pc = uint32(addr)
 				continue
@@ -215,12 +222,16 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 		isBareLabel := op.Mode == cpu.ModeOther && op.Register == RegLabel
 		// Check if the parser explicitly identified this as PC-relative with a label
 		isExplicitPCRel := op.Mode == cpu.ModeOther && op.Register == cpu.ModePCRelative && op.Label != ""
+		isExplicitPCIndex := op.Mode == cpu.ModeOther && op.Register == cpu.RegPCIndex && op.Label != ""
 
-		if isBareLabel || isExplicitPCRel {
+		if isBareLabel || isExplicitPCRel || isExplicitPCIndex {
 			target, ok := asm.labels[op.Label]
 			if !ok {
 				if finalPass {
 					return nil, fmt.Errorf("undefined label: %s", op.Label)
+				}
+				if isExplicitPCIndex {
+					continue
 				}
 				// Sizing pass: assume worst-case (absolute long) for forward refs.
 				op.Register = cpu.ModeAbsLong
@@ -243,6 +254,14 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 
 			if isBranchMnemonic(n.Mnemonic.Value) || strings.HasPrefix(mnLower, "db") {
 				// Branches and DBcc calculate their own PC-relative displacement in assembleFlow/assembleDbcc.
+				continue
+			}
+
+			if isExplicitPCIndex {
+				if offset < -128 || offset > 127 {
+					return nil, fmt.Errorf("pc-indexed reference to '%s' is out of 8-bit range (%d)", op.Label, offset)
+				}
+				op.ExtensionWords = []uint16{(op.ExtensionWords[0] & 0xFF00) | uint16(uint8(int8(offset)))}
 				continue
 			}
 
@@ -282,13 +301,13 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 	case "movep":
 		return asm.assembleMovep(n.Mnemonic, operands)
 	case "move", "movea", "moveq":
-		return asm.assembleMove(n.Mnemonic, operands, pc)
+		return asm.assembleMove(n.Mnemonic, operands)
 	case "add", "adda", "sub", "suba", "mulu", "muls", "divu", "divs", "addx", "subx", "addq", "subq", "addi", "subi":
 		return asm.assembleMath(n.Mnemonic, operands)
 	case "and", "or", "eor", "not", "andi", "ori", "eori":
 		return asm.assembleLogical(n.Mnemonic, operands)
 	case "lea", "pea":
-		return asm.assembleAddressMode(n.Mnemonic, operands, pc)
+		return asm.assembleAddressMode(n.Mnemonic, operands)
 	case "link", "unlk":
 		return asm.assembleStack(n.Mnemonic, operands)
 	case "cmp", "cmpa", "cmpi", "tst", "chk":
@@ -326,11 +345,7 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 // that explicitly permit PC-relative addressing are allowed.
 func pcRelativeAllowed(mn Mnemonic, index, count int) bool {
 	if count == 1 {
-		switch strings.ToLower(mn.Value) {
-		case "pea", "jmp", "jsr":
-			return true
-		}
-		return false
+		return strings.ToLower(mn.Value) == "pea"
 	}
 	// For multi-operand instructions, only non-final (source) operands may
 	// default to PC-relative addressing.
@@ -360,10 +375,24 @@ func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 		if strings.Contains(line, ":") {
 			parts := strings.SplitN(line, ":", 2)
 			parsedLabel := strings.TrimSpace(parts[0])
+			rest := strings.TrimSpace(parts[1])
+			if parsedLabel == "" {
+				return nil, fmt.Errorf("line %d: empty label before ':'", i+1)
+			}
 			if !strings.ContainsAny(parsedLabel, " \t") {
+				restFields := strings.Fields(rest)
+				if len(restFields) > 0 && strings.EqualFold(restFields[0], "equ") {
+					expr := strings.Join(restFields[1:], " ")
+					val, err := asm.parseConstant(expr)
+					if err != nil {
+						return nil, fmt.Errorf("line %d: invalid equ value for %s: %v", i+1, parsedLabel, err)
+					}
+					asm.symbols[strings.ToLower(parsedLabel)] = val
+					continue
+				}
 				label = strings.ToLower(parsedLabel)
 				nodes = append(nodes, &Node{Type: NodeLabel, Label: label, Parts: []string{label + ":"}})
-				line = strings.TrimSpace(parts[1])
+				line = rest
 			}
 		}
 		if line == "" {

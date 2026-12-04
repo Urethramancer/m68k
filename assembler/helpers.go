@@ -22,8 +22,6 @@ var (
 	SizeBits = commonSizeBits
 	// SizeBitsSingleOp is for single-operand instructions (CLR, NEG, NOT, etc.)
 	SizeBitsSingleOp = commonSizeBits
-	// SizeBitsTst is for the TST instruction (same pattern as dual-operand instructions).
-	SizeBitsTst = commonSizeBits
 
 	// SizeBitsAddr is for ADDA, SUBA, CMPA (address arithmetic)
 	SizeBitsAddr = map[cpu.Size]uint16{
@@ -133,6 +131,12 @@ func encodeImmediateWords(val int64, size cpu.Size) []uint16 {
 // addressing: bit 15 = D0 ... bit 8 = D7, bit 7 = A0 ... bit 0 = A7.
 func reverseMovemMask(mask uint16) uint16 {
 	return bits.Reverse16(mask)
+}
+
+// isAlterableEA reports whether op is an alterable addressing mode on MC68000
+// (Dn, An, (An), (An)+, -(An), (d16,An), (d8,An,Xn), (xxx).W, (xxx).L).
+func isAlterableEA(op Operand) bool {
+	return op.Mode == cpu.ModeAddr || isDataAlterableEA(op)
 }
 
 // isDataAlterableEA reports whether op is a data alterable addressing mode on MC68000

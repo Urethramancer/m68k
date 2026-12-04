@@ -35,16 +35,17 @@ var (
 	reAddressIndirect    = regexp.MustCompile(`(?i)^\(a([0-7])\)$`)
 	reAddressPostInc     = regexp.MustCompile(`(?i)^\(a([0-7])\)\+$`)
 	reAddressPreDec      = regexp.MustCompile(`(?i)^-\(a([0-7])\)$`)
-	reAddressDisp        = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]+)\(a([0-7])\)$`)
-	reAbsoluteParenShort = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+)\)\.w$`)
-	reAbsoluteParenLong  = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+)\)\.l$`)
+	reAddressDisp        = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%+]+)\(a([0-7])\)$`)
+	reAbsoluteParenShort = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%+]+)\)\.w$`)
+	reAbsoluteParenLong  = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%+]+)\)\.l$`)
 	reAbsoluteDollarSize = regexp.MustCompile(`(?i)^\$([a-fA-F0-9]+)\.(w|l)$`)
-	reAddressIndex       = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]*)\(a([0-7]),\s*(d|a)([0-7])\.(w|l)\)$`)
-	rePCRelDispParen     = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+),\s*pc\)$`)
-	rePCRelDisp          = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]+)\(pc\)$`)
-	rePCRelIndex         = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]*)\(pc,\s*(d|a)([0-7])\.(w|l)\)$`)
+	reAddressIndex       = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%+]*)\(a([0-7]),\s*(d|a)([0-7])\.(w|l)\)$`)
+	rePCRelDispParen     = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%+]+),\s*pc\)$`)
+	rePCRelDisp          = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%+]+)\(pc\)$`)
+	rePCRelIndex         = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%+]*)\(pc,\s*(d|a)([0-7])\.(w|l)\)$`)
 	reAbsoluteSimple     = regexp.MustCompile(`(?i)^\$[a-fA-F0-9]+$`)
 	reLabel              = regexp.MustCompile(`(?i)^[a-z_][a-z0-9_]*$`)
+	reRegListPart        = regexp.MustCompile(`(?i)^[da][0-7](-[da][0-7])?$`)
 )
 
 // ParseMnemonic splits an instruction like "MOVE.W" → ("move", SizeWord).
@@ -79,7 +80,12 @@ func ParseMnemonic(s string) (Mnemonic, error) {
 func (asm *assembler) parseOperand(s string) (Operand, error) {
 	s = strings.TrimSpace(s)
 
-	// Normalise the SP alias to A7 so all register regexes match.
+	// Parse immediates before normalising SP so symbols named "sp" (#sp) are preserved.
+	if op, ok, err := asm.tryParseImmediateMode(s); ok || err != nil {
+		return op, err
+	}
+
+	// Normalise the SP alias to A7 in register positions so all register regexes match.
 	s = normaliseSP(s)
 
 	// Handle special registers first
@@ -101,14 +107,9 @@ func (asm *assembler) parseOperand(s string) (Operand, error) {
 	if op, ok, err := asm.tryParseAbsoluteModes(s); ok || err != nil {
 		return op, err
 	}
-	if op, ok, err := asm.tryParseImmediateMode(s); ok || err != nil {
-		return op, err
-	}
 
-	// Finally, if nothing else matches, check for MOVEM-style register lists
-	// These look like "d0-d3/a0/a6" and are not valid general operands but are
-	// accepted as raw operands for MOVEM parsing later.
-	if strings.Contains(s, "/") || strings.Contains(s, "-") {
+	// Check for MOVEM-style register lists (e.g. "d0-d3/a0/a6").
+	if isRegListCandidate(s) {
 		op := Operand{Raw: s, Mode: cpu.ModeOther, Register: RegRegList}
 		return op, nil
 	}
@@ -119,6 +120,19 @@ func (asm *assembler) parseOperand(s string) (Operand, error) {
 	}
 
 	return Operand{}, fmt.Errorf("unknown operand format: %s", s)
+}
+
+func isRegListCandidate(s string) bool {
+	if !strings.Contains(s, "/") && !strings.Contains(s, "-") {
+		return false
+	}
+	parts := strings.Split(s, "/")
+	for _, p := range parts {
+		if !reRegListPart.MatchString(strings.TrimSpace(p)) {
+			return false
+		}
+	}
+	return len(parts) > 0
 }
 
 // Helper Functions for Parsing Operand Groups
@@ -152,6 +166,10 @@ func (asm *assembler) tryParseIndexedModes(s string) (Operand, bool, error) {
 var reSP = regexp.MustCompile(`(?i)\bsp\b`)
 
 func normaliseSP(s string) string {
+	// Do not rewrite SP when it is the label in sp(pc) or (sp,pc).
+	if rePCRelDisp.MatchString(s) || rePCRelDispParen.MatchString(s) {
+		return s
+	}
 	return reSP.ReplaceAllStringFunc(s, func(m string) string {
 		// Preserve original case style: SP→A7, sp→a7, Sp→A7
 		if m[0] >= 'A' && m[0] <= 'Z' {
@@ -219,6 +237,9 @@ func (asm *assembler) tryParsePCModes(s string) (Operand, bool, error) {
 		op.Register = cpu.ModePCRelative
 		inner := m[1]
 		if val, err := asm.parseConstant(inner); err == nil {
+			if val < -32768 || val > 32767 {
+				return op, true, fmt.Errorf("pc-relative displacement out of 16-bit range: %d", val)
+			}
 			op.ExtensionWords = []uint16{uint16(int16(val))}
 		} else {
 			op.Label = strings.ToLower(inner)
@@ -230,6 +251,9 @@ func (asm *assembler) tryParsePCModes(s string) (Operand, bool, error) {
 		op.Register = cpu.ModePCRelative
 		inner := m[1]
 		if val, err := asm.parseConstant(inner); err == nil {
+			if val < -32768 || val > 32767 {
+				return op, true, fmt.Errorf("pc-relative displacement out of 16-bit range: %d", val)
+			}
 			op.ExtensionWords = []uint16{uint16(int16(val))}
 		} else {
 			op.Label = strings.ToLower(inner)
@@ -247,6 +271,9 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 		if err != nil {
 			return op, false, err
 		}
+		if val < -32768 || val > 0xFFFF {
+			return op, true, fmt.Errorf("absolute short address out of 16-bit range: %d", val)
+		}
 		op.Mode = cpu.ModeOther
 		op.Register = cpu.RegAbsShort
 		op.ExtensionWords = []uint16{uint16(val)}
@@ -256,6 +283,9 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 		val, err := asm.parseConstant(m[1])
 		if err != nil {
 			return op, false, err
+		}
+		if val < -0x80000000 || val > 0xFFFFFFFF {
+			return op, true, fmt.Errorf("absolute long address out of 32-bit range: %d", val)
 		}
 		op.Mode = cpu.ModeOther
 		op.Register = cpu.RegAbsLong
@@ -270,9 +300,15 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 		}
 		op.Mode = cpu.ModeOther
 		if size == "w" {
+			if val < 0 || val > 0xFFFF {
+				return op, true, fmt.Errorf("absolute short address out of 16-bit range: $%s", valStr)
+			}
 			op.Register = cpu.RegAbsShort
 			op.ExtensionWords = []uint16{uint16(val)}
 		} else {
+			if val < 0 || val > 0xFFFFFFFF {
+				return op, true, fmt.Errorf("absolute long address out of 32-bit range: $%s", valStr)
+			}
 			op.Register = cpu.RegAbsLong
 			op.ExtensionWords = []uint16{uint16(val >> 16), uint16(val)}
 		}
@@ -382,11 +418,16 @@ func (asm *assembler) parsePCRelIndex(m []string) (Operand, error) {
 		var err error
 		disp, err = asm.parseConstant(m[1])
 		if err != nil {
-			return op, err
-		}
-		// Validate signed 8-bit displacement range
-		if disp < -128 || disp > 127 {
-			return op, fmt.Errorf("pc-index displacement out of 8-bit range: %d", disp)
+			if reLabel.MatchString(m[1]) {
+				op.Label = strings.ToLower(m[1])
+			} else {
+				return op, err
+			}
+		} else {
+			// Validate signed 8-bit displacement range
+			if disp < -128 || disp > 127 {
+				return op, fmt.Errorf("pc-index displacement out of 8-bit range: %d", disp)
+			}
 		}
 	}
 	ext |= uint16(uint8(int8(disp)))
@@ -435,29 +476,27 @@ func (asm *assembler) parseConstant(s string) (int64, error) {
 
 			// Hex escape \xHH
 			if len(content) >= 3 && (content[1] == 'x' || content[1] == 'X') {
-				if v, err := strconv.ParseInt(content[2:], 16, 64); err == nil {
-					return int64(v), nil
+				v, err := strconv.ParseInt(content[2:], 16, 64)
+				if err != nil || v < 0 || v > 0xFF {
+					return 0, fmt.Errorf("invalid hex escape in character literal: %s", s)
 				}
+				return v, nil
 			}
 
 			// Octal escape \NNN (up to 3 octal digits)
-			if len(content) >= 2 {
-				octal := content[1:]
-				if len(octal) > 3 {
-					octal = octal[:3]
-				}
-				if v, err := strconv.ParseInt(octal, 8, 64); err == nil {
-					return int64(v), nil
+			if len(content) >= 2 && len(content) <= 4 {
+				v, err := strconv.ParseInt(content[1:], 8, 64)
+				if err == nil && v >= 0 && v <= 0xFF {
+					return v, nil
 				}
 			}
 
-			// Fallback to next char if unknown
-			if len(content) >= 2 {
-				return int64(content[1]), nil
-			}
+			return 0, fmt.Errorf("invalid escape sequence in character literal: %s", s)
 		}
 
-		// Default: return first byte of content (ASCII assumed)
+		if len(content) != 1 {
+			return 0, fmt.Errorf("character literal must contain a single character: %s", s)
+		}
 		return int64(content[0]), nil
 	}
 

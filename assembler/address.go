@@ -8,7 +8,10 @@ import (
 )
 
 // assembleAddressMode handles LEA and PEA instructions.
-func (asm *assembler) assembleAddressMode(mn Mnemonic, operands []Operand, pc uint32) ([]uint16, error) {
+func (asm *assembler) assembleAddressMode(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if mn.Size != cpu.SizeInvalid && mn.Size != cpu.SizeLong {
+		return nil, fmt.Errorf("%s only supports long size (.l)", strings.ToUpper(mn.Value))
+	}
 	switch strings.ToLower(mn.Value) {
 	case "lea":
 		return asm.assembleLea(operands)

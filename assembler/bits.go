@@ -173,7 +173,10 @@ func (asm *assembler) assembleBitManipulation(mn Mnemonic, operands []Operand) (
 		}
 		opword |= eaBits
 
-		// Immediate bit number is an extension word.
+		// Immediate bit number is an unsigned byte in the extension word.
+		if val < 0 || val > 255 {
+			return nil, fmt.Errorf("%s bit number out of range (0..255): %d", strings.ToUpper(mnLower), val)
+		}
 		bitNum := uint16(uint64(val) % bitModulo)
 		// The bit number is encoded in a single word, with the significant bits in the low byte.
 		ext := []uint16{bitNum & 0x00FF}

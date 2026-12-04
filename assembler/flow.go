@@ -13,11 +13,11 @@ func (asm *assembler) assembleFlow(mn Mnemonic, operands []Operand, labels map[s
 	case "jmp", "jsr":
 		return asm.assembleJmpJsr(mn, operands, labels)
 	case "rts":
-		return assembleRts()
+		return assembleRts(mn, operands)
 	case "rtr":
-		return assembleRtr()
+		return assembleRtr(mn, operands)
 	case "rte":
-		return assembleRte()
+		return assembleRte(mn, operands)
 	case "bra", "bsr", "bhi", "bls", "bcc", "bcs", "bne", "beq", "bvc", "bvs", "bpl", "bmi", "bge", "blt", "bgt", "ble":
 		return assembleBra(mn, operands, labels, pc, size)
 	}
@@ -69,6 +69,9 @@ func (asm *assembler) assembleJmpJsr(mn Mnemonic, operands []Operand, labels map
 	if len(operands) != 1 {
 		return nil, fmt.Errorf("%s requires 1 operand", strings.ToUpper(mn.Value))
 	}
+	if mn.Size != cpu.SizeInvalid {
+		return nil, fmt.Errorf("%s does not take a size suffix", strings.ToUpper(mn.Value))
+	}
 	src := operands[0]
 
 	opword := uint16(cpu.OPJSR)
@@ -76,12 +79,18 @@ func (asm *assembler) assembleJmpJsr(mn Mnemonic, operands []Operand, labels map
 		opword = cpu.OPJMP
 	}
 
-	// Label as absolute long
-	if target, ok := labels[strings.ToLower(src.Raw)]; ok {
-		if mn.Value == "jmp" {
-			return []uint16{0x4EF9, uint16(target >> 16), uint16(target)}, nil
+	// Bare label encoded as absolute long.
+	if src.Mode == cpu.ModeOther && src.Register == RegLabel {
+		if target, ok := labels[strings.ToLower(src.Raw)]; ok {
+			if mn.Value == "jmp" {
+				return []uint16{0x4EF9, uint16(target >> 16), uint16(target)}, nil
+			}
+			return []uint16{0x4EB9, uint16(target >> 16), uint16(target)}, nil
 		}
-		return []uint16{0x4EB9, uint16(target >> 16), uint16(target)}, nil
+	}
+
+	if !isControlEA(src) {
+		return nil, fmt.Errorf("%s operand must be a control addressing mode: %s", strings.ToUpper(mn.Value), src.Raw)
 	}
 
 	// Otherwise encode EA
@@ -99,6 +108,9 @@ func (asm *assembler) assembleJmpJsr(mn Mnemonic, operands []Operand, labels map
 func assembleBra(mn Mnemonic, operands []Operand, labels map[string]uint32, pc uint32, size uint32) ([]uint16, error) {
 	if len(operands) != 1 {
 		return nil, fmt.Errorf("branch instruction requires 1 operand")
+	}
+	if mn.Size == cpu.SizeLong {
+		return nil, fmt.Errorf("%s.l is not supported on MC68000 (use .s/.b or .w)", mn.Value)
 	}
 	label := strings.ToLower(strings.TrimSpace(operands[0].Raw))
 
@@ -169,6 +181,9 @@ func (asm *assembler) assembleDbcc(mn Mnemonic, operands []Operand, labels map[s
 	if len(operands) != 2 {
 		return nil, fmt.Errorf("dbcc requires 2 operands (Dn, label)")
 	}
+	if mn.Size != cpu.SizeInvalid && mn.Size != cpu.SizeWord {
+		return nil, fmt.Errorf("%s only supports word size (.w)", mn.Value)
+	}
 	src, dst := operands[0], operands[1]
 
 	if src.Mode != cpu.ModeData {
@@ -205,6 +220,23 @@ func (asm *assembler) assembleDbcc(mn Mnemonic, operands []Operand, labels map[s
 
 // Returns
 
-func assembleRts() ([]uint16, error) { return []uint16{cpu.OPRTS}, nil }
-func assembleRtr() ([]uint16, error) { return []uint16{cpu.OPRTR}, nil }
-func assembleRte() ([]uint16, error) { return []uint16{cpu.OPRTE}, nil }
+func assembleRts(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if len(operands) != 0 || mn.Size != cpu.SizeInvalid {
+		return nil, fmt.Errorf("RTS takes no operands or size suffix")
+	}
+	return []uint16{cpu.OPRTS}, nil
+}
+
+func assembleRtr(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if len(operands) != 0 || mn.Size != cpu.SizeInvalid {
+		return nil, fmt.Errorf("RTR takes no operands or size suffix")
+	}
+	return []uint16{cpu.OPRTR}, nil
+}
+
+func assembleRte(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if len(operands) != 0 || mn.Size != cpu.SizeInvalid {
+		return nil, fmt.Errorf("RTE takes no operands or size suffix")
+	}
+	return []uint16{cpu.OPRTE}, nil
+}

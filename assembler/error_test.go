@@ -73,13 +73,45 @@ func TestAssemblerCriticalEncodings(t *testing.T) {
 		},
 		{
 			name: "DBcc_SizeStable",
-			src:  "loop:\n\tnop\n\tdbra.b d0,loop\n\tnop",
+			src:  "loop:\n\tnop\n\tdbra.w d0,loop\n\tnop",
 			want: []byte{0x4E, 0x71, 0x51, 0xC8, 0xFF, 0xFC, 0x4E, 0x71},
 		},
 		{
 			name: "NegHexAndQuoteHandling",
 			src:  "move.b #',',d0 ; comment\nmove.w #-$10,d1\ndc.b \"a;b\",0",
 			want: []byte{0x10, 0x3C, 0x00, 0x2C, 0x32, 0x3C, 0xFF, 0xF0, 'a', ';', 'b', 0x00},
+		},
+		{
+			name: "OrgZeroPadding",
+			src:  "nop\norg $1006\ntarget: nop",
+			base: 0x1000,
+			want: []byte{0x4E, 0x71, 0x00, 0x00, 0x00, 0x00, 0x4E, 0x71},
+		},
+		{
+			name: "SPSymbolPreserved",
+			src:  "sp equ 42\nmove.w #sp,d0",
+			want: []byte{0x30, 0x3C, 0x00, 0x2A},
+		},
+		{
+			name: "LabelColonEqu",
+			src:  "FOO: equ 7\nmoveq #FOO,d0",
+			want: []byte{0x70, 0x07},
+		},
+		{
+			name: "PCIndexedLabel",
+			src:  "move.w table(pc,d0.w),d1\nnop\ntable: dc.w $1234",
+			want: []byte{0x32, 0x3B, 0x00, 0x04, 0x4E, 0x71, 0x12, 0x34},
+		},
+		{
+			name: "DcWordCharAndEscapes",
+			src:  "dc.w 'A'\ndc.b \"a\\\"b\",0",
+			want: []byte{0x00, 'A', 'a', '"', 'b', 0x00},
+		},
+		{
+			name: "DcLongLabelRef",
+			src:  "dc.l target\ntarget: nop",
+			base: 0x1000,
+			want: []byte{0x00, 0x00, 0x10, 0x04, 0x4E, 0x71},
 		},
 	}
 
@@ -91,6 +123,38 @@ func TestAssemblerCriticalEncodings(t *testing.T) {
 			}
 			if !bytes.Equal(got, tc.want) {
 				t.Fatalf("got % X, want % X", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAssemblerNitpickRejections(t *testing.T) {
+	invalid := []struct {
+		name string
+		src  string
+		base uint32
+	}{
+		{"OrgBackwards", "nop\nnop\norg $1002", 0x1000},
+		{"JmpDataReg", "jmp d0", 0},
+		{"AddqImmediateDst", "addq.w #1, #$10", 0},
+		{"AddiImmediateDst", "addi.w #1, #$10", 0},
+		{"AddMemImmediateDst", "add.w d0, #$10", 0},
+		{"MuluAddrReg", "mulu a0, d0", 0},
+		{"MoveAddrToSr", "move a0, sr", 0},
+		{"MoveSrToAddr", "move sr, a0", 0},
+		{"BraLong", "bra.l target\ntarget: nop", 0},
+		{"RtsExtraOperand", "rts d0", 0},
+		{"PCRelDispOutOfRange", "lea 40000(pc), a0", 0},
+		{"LinkUnsignedOverflow", "link a6, #32768", 0},
+		{"BitNumNegative", "bset #-1, d0", 0},
+		{"EmptyLabel", ": nop", 0},
+		{"MultiCharLiteral", "move.b #'ab', d0", 0},
+		{"OddInstructionAfterDsB", "ds.b 1\nnop", 0},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Assemble(tc.src, tc.base); err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.src)
 			}
 		})
 	}

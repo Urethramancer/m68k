@@ -12,7 +12,8 @@ func TestLink_Unlk(t *testing.T) {
 	v := uint16(tmp)
 	imm := Operand{Raw: "#-32", Mode: cpu.ModeOther, Register: cpu.RegImmediate, ExtensionWords: []uint16{v}}
 	reg := Operand{Mode: cpu.ModeAddr, Register: 6}
-	words, err := assembleLink([]Operand{reg, imm})
+	asm := newAssembler()
+	words, err := asm.assembleLink(Mnemonic{Value: "link", Size: cpu.SizeInvalid}, []Operand{reg, imm})
 	if err != nil {
 		t.Fatalf("assembleLink failed: %v", err)
 	}
@@ -21,7 +22,7 @@ func TestLink_Unlk(t *testing.T) {
 	}
 
 	// UNLK A6
-	w, err := assembleUnlk([]Operand{reg})
+	w, err := assembleUnlk(Mnemonic{Value: "unlk", Size: cpu.SizeInvalid}, []Operand{reg})
 	if err != nil {
 		t.Fatalf("assembleUnlk failed: %v", err)
 	}

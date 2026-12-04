@@ -14,9 +14,6 @@ func (asm *assembler) getDirectiveSize(n *Node, pc uint32) (uint32, error) {
 	dir := strings.TrimPrefix(raw, ".")
 
 	switch dir {
-	case "org", "equ":
-		return 0, nil
-
 	case "even":
 		// if current pc is odd, .even emits one padding byte
 		if pc%2 != 0 {
@@ -43,7 +40,11 @@ func (asm *assembler) getDirectiveSize(n *Node, pc uint32) (uint32, error) {
 			return 0, fmt.Errorf("negative count for %s: %d", n.Parts[0], count)
 		}
 		elementSize := getElementSize(dir)
-		return uint32(count) * elementSize, nil
+		total := uint64(count) * uint64(elementSize)
+		if total > 0xFFFFFFFF {
+			return 0, fmt.Errorf("size overflow for %s: %d", n.Parts[0], count)
+		}
+		return uint32(total), nil
 
 	default:
 		return 0, fmt.Errorf("unknown directive: %s", n.Parts[0])
@@ -58,13 +59,6 @@ func (asm *assembler) generateDirectiveCode(n *Node) ([]byte, error) {
 	dir := strings.TrimPrefix(raw, ".")
 
 	switch dir {
-	case "org", "equ":
-		return nil, nil
-
-	case "even":
-		// .even is handled in the assembly loop so we return nil here.
-		return nil, nil
-
 	case "dc.b", "dc.w", "dc.l":
 		if len(n.Parts) < 2 {
 			return nil, fmt.Errorf("%s requires at least one value", n.Parts[0])
@@ -85,8 +79,11 @@ func (asm *assembler) generateDirectiveCode(n *Node) ([]byte, error) {
 			return nil, fmt.Errorf("negative count for %s: %d", n.Parts[0], count)
 		}
 		elementSize := getElementSize(dir)
-		byteSize := uint32(count) * elementSize
-		return make([]byte, byteSize), nil
+		total := uint64(count) * uint64(elementSize)
+		if total > 0xFFFFFFFF {
+			return nil, fmt.Errorf("size overflow for %s: %d", n.Parts[0], count)
+		}
+		return make([]byte, uint32(total)), nil
 
 	default:
 		return nil, fmt.Errorf("unknown directive: %s", n.Parts[0])
@@ -104,7 +101,15 @@ func (asm *assembler) calculateDcSize(directive, values string) (uint32, error) 
 	}
 	for _, tok := range tokens {
 		if tok.Quoted {
-			size += uint32(len(tok.Value))
+			n := uint32(len(tok.Value))
+			if elementSize > 1 {
+				if n == 0 {
+					n = elementSize
+				} else if rem := n % elementSize; rem != 0 {
+					n += elementSize - rem
+				}
+			}
+			size += n
 		} else {
 			// It's a numeric value. It contributes `elementSize` bytes.
 			size += elementSize
@@ -133,14 +138,37 @@ func (asm *assembler) assembleDc(directive, values string) ([]byte, error) {
 	}
 	for _, tok := range tokens {
 		if tok.Quoted {
-			// Append string bytes in natural order
-			bytesBuf = append(bytesBuf, []byte(tok.Value)...)
+			raw := []byte(tok.Value)
+			if elementSize > 1 && len(raw) == 1 {
+				// Single character literal in dc.w/dc.l is big-endian zero-extended.
+				for i := 0; i < elementSize-1; i++ {
+					bytesBuf = append(bytesBuf, 0x00)
+				}
+				bytesBuf = append(bytesBuf, raw[0])
+				continue
+			}
+			bytesBuf = append(bytesBuf, raw...)
+			if elementSize > 1 {
+				if len(raw) == 0 {
+					for i := 0; i < elementSize; i++ {
+						bytesBuf = append(bytesBuf, 0x00)
+					}
+				} else if rem := len(raw) % elementSize; rem != 0 {
+					for i := 0; i < elementSize-rem; i++ {
+						bytesBuf = append(bytesBuf, 0x00)
+					}
+				}
+			}
 			continue
 		}
 
 		val, err := asm.parseConstant(tok.Value)
 		if err != nil {
-			return nil, fmt.Errorf("invalid constant '%s': %v", tok.Value, err)
+			if target, ok := asm.labels[strings.ToLower(tok.Value)]; ok {
+				val = int64(target)
+			} else {
+				return nil, fmt.Errorf("invalid constant '%s': %v", tok.Value, err)
+			}
 		}
 
 		switch elementSize {
@@ -174,35 +202,57 @@ type dcToken struct {
 func splitDcValues(s string) ([]dcToken, error) {
 	var tokens []dcToken
 	inQuote := false
+	escaped := false
 	var quoteChar rune
 	var cur strings.Builder
 	for _, c := range s {
-		switch c {
-		case '\'', '"':
-			if inQuote && rune(c) == quoteChar {
+		if inQuote {
+			if escaped {
+				switch c {
+				case 'n':
+					cur.WriteByte('\n')
+				case 'r':
+					cur.WriteByte('\r')
+				case 't':
+					cur.WriteByte('\t')
+				case '0':
+					cur.WriteByte(0)
+				case '\\', '\'', '"':
+					cur.WriteRune(c)
+				default:
+					cur.WriteByte('\\')
+					cur.WriteRune(c)
+				}
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quoteChar {
 				tokens = append(tokens, dcToken{Value: cur.String(), Quoted: true})
 				cur.Reset()
 				inQuote = false
-			} else if !inQuote {
-				inQuote = true
-				quoteChar = rune(c)
-			} else {
-				cur.WriteRune(c)
+				continue
 			}
+			cur.WriteRune(c)
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			inQuote = true
+			quoteChar = c
 		case ',':
-			if !inQuote {
-				if val := strings.TrimSpace(cur.String()); val != "" {
-					tokens = append(tokens, dcToken{Value: val})
-				}
-				cur.Reset()
-			} else {
-				cur.WriteRune(c)
+			if val := strings.TrimSpace(cur.String()); val != "" {
+				tokens = append(tokens, dcToken{Value: val})
 			}
+			cur.Reset()
 		default:
 			cur.WriteRune(c)
 		}
 	}
-	if inQuote {
+	if inQuote || escaped {
 		return nil, fmt.Errorf("unterminated string literal in dc directive")
 	}
 	if val := strings.TrimSpace(cur.String()); val != "" {
@@ -215,11 +265,11 @@ func splitDcValues(s string) ([]dcToken, error) {
 func getElementSize(directive string) uint32 {
 	// directive is normalized without leading dot (e.g. "dc.b")
 	switch strings.ToLower(strings.TrimPrefix(directive, ".")) {
-	case "dc.b", "ds.b", "dcb", "dsb":
+	case "dc.b", "ds.b":
 		return 1
-	case "dc.w", "ds.w", "dcw", "dsw":
+	case "dc.w", "ds.w":
 		return 2
-	case "dc.l", "ds.l", "dcl", "dsl":
+	case "dc.l", "ds.l":
 		return 4
 	default:
 		return 1

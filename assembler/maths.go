@@ -71,6 +71,9 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 
 	// ADDQ/SUBQ (explicit, or implicit optimization for ADD/SUB #1..8)
 	if isExplicitQ || (!isExplicitI && !isExplicitA && asm.isQuickImmediate(src)) {
+		if !isAlterableEA(dst) {
+			return nil, fmt.Errorf("%s destination must be alterable: %s", strings.ToUpper(mnLower), dst.Raw)
+		}
 		if dst.Mode == cpu.ModeAddr && mn.Size == cpu.SizeByte {
 			return nil, fmt.Errorf("%s on address register cannot be byte-sized", strings.ToUpper(mnLower))
 		}
@@ -117,13 +120,13 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 		return append([]uint16{opword}, ext...), nil
 	}
 
-	// ADDI/SUBI (immediate source; destination cannot be An on MC68000)
+	// ADDI/SUBI (immediate source; destination must be data alterable on MC68000)
 	if isExplicitI || src.IsImmediate() {
 		if !src.IsImmediate() {
 			return nil, fmt.Errorf("%s source must be immediate", strings.ToUpper(mnLower))
 		}
-		if dst.Mode == cpu.ModeAddr {
-			return nil, fmt.Errorf("%s destination cannot be an address register (use ADDA/SUBA)", strings.ToUpper(mnLower))
+		if !isDataAlterableEA(dst) {
+			return nil, fmt.Errorf("%s destination must be data alterable: %s", strings.ToUpper(mnLower), dst.Raw)
 		}
 		opword := opi
 		var err error
@@ -167,6 +170,9 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 	} else {
 		if src.Mode != cpu.ModeData {
 			return nil, fmt.Errorf("%s with memory destination requires a data register source", strings.ToUpper(mnLower))
+		}
+		if !isMemoryAlterableEA(dst) {
+			return nil, fmt.Errorf("%s memory destination must be memory alterable: %s", strings.ToUpper(mnLower), dst.Raw)
 		}
 		opword |= 0x0100 // direction bit: Dn to EA
 		opword |= (src.Register << 9)
@@ -219,6 +225,9 @@ func (asm *assembler) assembleMul(mn Mnemonic, operands []Operand) ([]uint16, er
 	if dst.Mode != cpu.ModeData {
 		return nil, fmt.Errorf("destination of MUL must be a data register")
 	}
+	if src.Mode == cpu.ModeAddr {
+		return nil, fmt.Errorf("source of MUL cannot be an address register")
+	}
 	if mn.Size != cpu.SizeWord && mn.Size != cpu.SizeInvalid {
 		return nil, fmt.Errorf("MUL only supports word size (.w)")
 	}
@@ -247,6 +256,9 @@ func (asm *assembler) assembleDiv(mn Mnemonic, operands []Operand) ([]uint16, er
 
 	if dst.Mode != cpu.ModeData {
 		return nil, fmt.Errorf("destination of DIV must be a data register")
+	}
+	if src.Mode == cpu.ModeAddr {
+		return nil, fmt.Errorf("source of DIV cannot be an address register")
 	}
 	if mn.Size != cpu.SizeWord && mn.Size != cpu.SizeInvalid {
 		return nil, fmt.Errorf("DIV only supports word size (.w)")

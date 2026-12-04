@@ -8,7 +8,7 @@ import (
 )
 
 // assembleMove handles MOVE, MOVEA, and MOVEQ instructions.
-func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) ([]uint16, error) {
+func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand) ([]uint16, error) {
 	if len(operands) != 2 {
 		return nil, fmt.Errorf("%s requires 2 operands", strings.ToUpper(mn.Value))
 	}
