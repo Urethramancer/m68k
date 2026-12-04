@@ -31,8 +31,11 @@ func decodeImmediateLogical(op uint16, pc int, code []byte) (string, string, int
 		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}
 
-	immText, immUsed := readImmediateBySize(code, pc, sizeBits)
 	ea := op & 0x3F
+	if !isDataAlterableEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
+	immText, immUsed := readImmediateBySize(code, pc, sizeBits)
 	eaText, eaUsed := DecodeEA(ea, pc+immUsed, code, sizeBits)
 
 	return mn + SizeSuffix(sizeBits), fmt.Sprintf("%s,%s", immText, eaText), immUsed + eaUsed
@@ -55,6 +58,13 @@ func decodeLogical(op uint16, pc int, code []byte) (string, string, int) {
 	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
 	reg := (op >> 9) & 7
 	ea := op & 0x3F
+	if dir {
+		if !isMemoryAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	} else if !isDataEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	eaText, used := DecodeEA(ea, pc, code, size)
 
 	// Direction 1 is Dn -> EA.

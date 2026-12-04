@@ -2,29 +2,8 @@ package disassembler
 
 import "fmt"
 
-// decodeShiftRotateGeneric decodes LSL/LSR/ASL/ASR/ROL/ROR/ROXL/ROXR instructions.
-//
-// 68000 shift/rotate instructions use bits:
-//
-//	15–12: 1110 (0xE)
-//	11–9 : <register/count>
-//	8    : 0 = register shift, 1 = memory shift (not handled here)
-//	7    : 0 = register count, 1 = immediate count (in register form)
-//	6–7  : size bits (00=byte, 01=word, 10=long)
-//	5–3  : direction + type of shift
-//	2–0  : destination register
-//
-// The instruction families are divided into right and left variants:
-//
-//	Right: ASR, LSR, ROXR, ROR
-//	Left : ASL, LSL, ROXL, ROL
-//
-// Example encodings:
-//
-//	0xE008 → LSR.W D0
-//	0xE018 → ROR.W D0
-//	0xE108 → LSL.W D0
-//	0xE118 → ROL.W D0
+// decodeShiftRotateGeneric decodes ASL/ASR, LSL/LSR, ROXL/ROXR, and ROL/ROR
+// instructions in both register and memory forms.
 func decodeShiftRotateGeneric(op uint16, pc int, code []byte) (string, string, int) {
 	mnBases := []string{"asr", "lsr", "roxr", "ror", "asl", "lsl", "roxl", "rol"}
 	isLeft := (op & 0x0100) != 0
@@ -34,11 +13,14 @@ func decodeShiftRotateGeneric(op uint16, pc int, code []byte) (string, string, i
 		if (op & 0x0800) != 0 {
 			return "dc.w", fmt.Sprintf("0x%04x", op), 0
 		}
+		ea := op & 0x3F
+		if !isMemoryAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		opType := (op >> 9) & 3
 		if isLeft {
 			opType += 4
 		}
-		ea := op & 0x3F
 		eaText, used := DecodeEA(ea, pc, code, 1)
 		return mnBases[opType] + ".w", eaText, used
 	}

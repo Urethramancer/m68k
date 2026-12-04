@@ -37,6 +37,11 @@ func analyzeAndFormatData(data []byte) string {
 					j++
 				}
 				if j-i >= 4 {
+					// Keep the preceding non-zero chunk even-sized so asm68's
+					// automatic dc.b even-padding doesn't insert an extra byte.
+					if (i-nonZeroStart)%2 != 0 {
+						i++
+					}
 					break // Let the zero-run handler pick this up.
 				}
 				i = j // Short zero run — include in non-zero chunk.
@@ -96,8 +101,7 @@ func formatHexBytes(data []byte) string {
 		return sb.String()
 	}
 
-	// Odd total: emit full 16-byte lines, then split the tail into two
-	// even-length lines so no single dc.b has an odd byte count.
+	// Odd total: emit full 16-byte lines, then emit the remaining odd tail.
 	i := 0
 	remaining := len(data)
 	for remaining > bytesPerLine {
@@ -105,15 +109,7 @@ func formatHexBytes(data []byte) string {
 		i += bytesPerLine
 		remaining -= bytesPerLine
 	}
-	// remaining ≤ 16 and is odd. Split into even + odd-1 (both even).
-	if remaining > 1 {
-		split := remaining / 2 * 2 // largest even ≤ remaining
-		writeHexLine(&sb, data[i:i+split])
-		if split < remaining {
-			writeHexLine(&sb, data[i+split:i+remaining])
-		}
-	} else {
-		// Single byte — unavoidable; assembler will pad.
+	if remaining > 0 {
 		writeHexLine(&sb, data[i:i+remaining])
 	}
 

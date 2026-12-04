@@ -12,6 +12,9 @@ func decodeAdd(op uint16, pc int, code []byte) (string, string, int) {
 
 	// ADDA.W (opmode=011, bits 8..6=0x00C0) and ADDA.L (opmode=111, bits 8..6=0x01C0).
 	if (op & 0x00C0) == 0x00C0 {
+		if !isValidEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		var eaSize uint16 = 1
 		sizeStr := ".w"
 		if (op & 0x0100) != 0 {
@@ -25,6 +28,13 @@ func decodeAdd(op uint16, pc int, code []byte) (string, string, int) {
 	size := (op >> 6) & 3
 	sizeStr := SizeSuffix(size)
 	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
+	if dir {
+		if !isMemoryAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	} else if !isValidEA(ea) || (size == 0 && ((ea>>3)&7) == 1) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	eaText, used := DecodeEA(ea, pc, code, size)
 
 	if dir {
@@ -39,6 +49,9 @@ func decodeSub(op uint16, pc int, code []byte) (string, string, int) {
 
 	// SUBA.W (opmode=011) and SUBA.L (opmode=111).
 	if (op & 0x00C0) == 0x00C0 {
+		if !isValidEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		var eaSize uint16 = 1
 		sizeStr := ".w"
 		if (op & 0x0100) != 0 {
@@ -52,6 +65,13 @@ func decodeSub(op uint16, pc int, code []byte) (string, string, int) {
 	size := (op >> 6) & 3
 	sizeStr := SizeSuffix(size)
 	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
+	if dir {
+		if !isMemoryAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	} else if !isValidEA(ea) || (size == 0 && ((ea>>3)&7) == 1) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	eaText, used := DecodeEA(ea, pc, code, size)
 
 	if dir {
@@ -124,6 +144,9 @@ func decodeMulDiv(op uint16, pc int, code []byte) (string, string, int) {
 
 	reg := (op >> 9) & 7
 	ea := op & 0x3F
+	if !isDataEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	// These instructions are always word-sized for the source operand.
 	eaText, used := DecodeEA(ea, pc, code, 1) // size=1 for word
 

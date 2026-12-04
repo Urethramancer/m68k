@@ -77,7 +77,55 @@ func formatRegRange(prefix string, regs []int) []string {
 	return parts
 }
 
-// (The rest of the file is unchanged)
+// isValidEA reports whether a 6-bit MC68000 EA field encodes a valid addressing mode.
+func isValidEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	reg := ea & 7
+	return mode != 7 || reg <= 4
+}
+
+// isDataEA reports whether ea is a valid MC68000 data addressing mode (not An).
+func isDataEA(ea uint16) bool {
+	return isValidEA(ea) && ((ea>>3)&7) != 1
+}
+
+// isAlterableEA reports whether ea is an alterable addressing mode on MC68000.
+func isAlterableEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	reg := ea & 7
+	return mode <= 6 || (mode == 7 && reg <= 1)
+}
+
+// isDataAlterableEA reports whether ea is a data alterable addressing mode on MC68000.
+func isDataAlterableEA(ea uint16) bool {
+	return ((ea>>3)&7) != 1 && isAlterableEA(ea)
+}
+
+// isMemoryAlterableEA reports whether ea is a memory alterable addressing mode on MC68000.
+func isMemoryAlterableEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	return mode >= 2 && isAlterableEA(ea)
+}
+
+// isControlEA reports whether ea is a control addressing mode on MC68000.
+func isControlEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	reg := ea & 7
+	return mode == 2 || mode == 5 || mode == 6 || (mode == 7 && reg <= 3)
+}
+
+// isMovemStoreEA reports whether ea is valid for MOVEM <reglist>,<ea> (control alterable or -(An)).
+func isMovemStoreEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	reg := ea & 7
+	return mode == 2 || mode == 4 || mode == 5 || mode == 6 || (mode == 7 && reg <= 1)
+}
+
+// isMovemLoadEA reports whether ea is valid for MOVEM <ea>,<reglist> (control or (An)+).
+func isMovemLoadEA(ea uint16) bool {
+	mode := (ea >> 3) & 7
+	return mode == 3 || isControlEA(ea)
+}
 
 // DecodeEA decodes the effective address field.
 func DecodeEA(ea uint16, pc int, code []byte, size uint16) (string, int) {
@@ -323,9 +371,23 @@ func parsePCRelDisp(operands string) (int64, bool) {
 	return disp, true
 }
 
-// registerPCRelativeTargets records any (disp,pc) targets into labels during Stage 2
+// pcRelBaseOffset returns the byte offset from the instruction address to the
+// PC-relative displacement extension word. Normally +2, except for MOVEM and
+// static bit operations which emit a 2-byte mask/bit-number word first (+4).
+func pcRelBaseOffset(mn, operands string) int64 {
+	if strings.HasPrefix(mn, "movem") {
+		return 4
+	}
+	if (mn == "btst" || mn == "bchg" || mn == "bclr" || mn == "bset") && strings.HasPrefix(operands, "#") {
+		return 4
+	}
+	return 2
+}
+
+// registerPCRelativeTargets records any in-bounds (disp,pc) targets into labels during Stage 2
 // so backward and self PC-relative references always have labels emitted in Stage 3.
-func registerPCRelativeTargets(operands string, instrAddr uint32, labels map[uint32]LabelType) {
+func registerPCRelativeTargets(mn, operands string, instrAddr uint32, totalLen uint32, labels map[uint32]LabelType) {
+	baseOff := pcRelBaseOffset(mn, operands)
 	for _, sub := range rePCRelDisp.FindAllStringSubmatch(operands, -1) {
 		if len(sub) < 2 {
 			continue
@@ -334,8 +396,8 @@ func registerPCRelativeTargets(operands string, instrAddr uint32, labels map[uin
 		if n, err := fmt.Sscanf(sub[1], "%d", &disp); n != 1 || err != nil {
 			continue
 		}
-		targetInt := int64(instrAddr) + 2 + disp
-		if targetInt < 0 {
+		targetInt := int64(instrAddr) + baseOff + disp
+		if targetInt < 0 || uint32(targetInt) >= totalLen {
 			continue
 		}
 		target := uint32(targetInt)
@@ -345,12 +407,12 @@ func registerPCRelativeTargets(operands string, instrAddr uint32, labels map[uin
 	}
 }
 
-// resolvePCRelativeOperands replaces (disp,pc) operand forms with bare label
-// references. For each match the absolute target is computed as
-// instruction_address + 2 + disp, a label is registered if needed, and the
-// PC-relative text is replaced with just the label name. The assembler
-// automatically selects PC-relative encoding for bare labels when it fits.
-func resolvePCRelativeOperands(operands string, instrAddr uint32, labels map[uint32]LabelType) string {
+// resolvePCRelativeOperands replaces in-bounds (disp,pc) operand forms with label
+// references. For jmp/jsr, it preserves explicit label(pc) syntax so reassembly
+// keeps the 4-byte PC-relative encoding instead of expanding to 6-byte absolute long.
+func resolvePCRelativeOperands(mn, operands string, instrAddr uint32, totalLen uint32, labels map[uint32]LabelType) string {
+	baseOff := pcRelBaseOffset(mn, operands)
+	keepExplicitPC := mn == "jmp" || mn == "jsr"
 	return rePCRelDisp.ReplaceAllStringFunc(operands, func(m string) string {
 		sub := rePCRelDisp.FindStringSubmatch(m)
 		if len(sub) < 2 {
@@ -360,8 +422,8 @@ func resolvePCRelativeOperands(operands string, instrAddr uint32, labels map[uin
 		if n, err := fmt.Sscanf(sub[1], "%d", &disp); n != 1 || err != nil {
 			return m
 		}
-		targetInt := int64(instrAddr) + 2 + disp
-		if targetInt < 0 {
+		targetInt := int64(instrAddr) + baseOff + disp
+		if targetInt < 0 || uint32(targetInt) >= totalLen {
 			return m
 		}
 		target := uint32(targetInt)
@@ -370,6 +432,10 @@ func resolvePCRelativeOperands(operands string, instrAddr uint32, labels map[uin
 			lt = JumpTarget
 			labels[target] = lt
 		}
-		return labelName(target, lt)
+		name := labelName(target, lt)
+		if keepExplicitPC {
+			return name + "(pc)"
+		}
+		return name
 	})
 }

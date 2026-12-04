@@ -230,7 +230,7 @@ func TestLogicalRegister(t *testing.T) {
 		{0xC150, "and.w", "d0,(a0)"}, // Dn -> (An)
 		{0xC050, "and.w", "(a0),d0"}, // (An) -> Dn
 		// OR
-		{0x8543, "or.w", "d2,d3"},   // Dn -> Dn
+		{0x8642, "or.w", "d2,d3"},   // Dn -> Dn (EA -> Dn form)
 		{0x8450, "or.w", "(a0),d2"}, // (An) -> Dn
 		// EOR
 		{0xB945, "eor.w", "d4,d5"},    // Dn -> Dn

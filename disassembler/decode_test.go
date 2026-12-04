@@ -2,6 +2,7 @@ package disassembler
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
@@ -127,10 +128,17 @@ func TestDecodeCriticalISAFixes(t *testing.T) {
 		{"RorW_Mem", 0xE6D0, nil, "ror.w", "(a0)", 0},
 		{"RoxlW_Mem_AbsL", 0xE5F9, []byte{0x00, 0x00, 0x20, 0x00}, "roxl.w", "$2000.l", 4},
 
-		// Illegal size==3 and illegal MOVEQ bit 8==1.
+		// Illegal size==3, illegal MOVEQ bit 8==1, and illegal EA modes.
 		{"Ori_Size3", 0x00C0, nil, "dc.w", "0x00c0", 0},
 		{"Clr_Size3", 0x42C0, nil, "dc.w", "0x42c0", 0},
 		{"Moveq_Bit8", 0x7101, nil, "dc.w", "0x7101", 0},
+		{"Jsr_DataReg_Illegal", 0x4E80, nil, "dc.w", "0x4e80", 0},
+		{"ClrB_AddrReg_Illegal", 0x4208, nil, "dc.w", "0x4208", 0},
+		{"AsrW_Mem_DataReg_Illegal", 0xE0C0, nil, "dc.w", "0xe0c0", 0},
+		{"TstB_InvalidEA77", 0x4A3F, nil, "dc.w", "0x4a3f", 0},
+		{"Movem_EmptyMask", 0x48E7, []byte{0x00, 0x00}, "dc.w", "0x48e7", 0},
+		{"Bra_FF_MC68000", 0x60FF, []byte{0x4E, 0x71, 0x4E, 0x75}, "bra", "-1", 0},
+		{"Link_SignedDisp", 0x4E56, []byte{0xFF, 0xF0}, "link", "a6,#-16", 2},
 	}
 
 	for _, tc := range cases {
@@ -158,8 +166,38 @@ func TestDisassembleControlFlowAndSafety(t *testing.T) {
 		t.Fatalf("DecodeEA negative pc: got (%q, %d)", s, u)
 	}
 
+	// MOVEM (4,pc),d0-d1 at 0x0000 targets 0x0000 + 4 + 4 = 0x0008 (not 0x0006).
+	movemCode := []byte{
+		0x4C, 0xFA, 0x00, 0x03, 0x00, 0x04, // 0x0000: movem.l (4,pc),d0-d1 -> loc_0008
+		0x4E, 0x75, // 0x0006: rts
+		0x12, 0x34, 0x56, 0x78, // 0x0008: data
+	}
+	out, err := Disassemble(movemCode)
+	if err != nil {
+		t.Fatalf("Disassemble movem failed: %v", err)
+	}
+	if !strings.Contains(out, "loc_0008") || !strings.Contains(out, "loc_0008:") {
+		t.Fatalf("expected MOVEM PC-relative target loc_0008, got:\n%s", out)
+	}
+
+	// Out-of-bounds JSR target must remain literal $1000.l (not rewritten to EOF label).
+	oobCode := []byte{0x4E, 0xB9, 0x00, 0x00, 0x10, 0x00, 0x4E, 0x75}
+	out, err = Disassemble(oobCode)
+	if err != nil {
+		t.Fatalf("Disassemble oob jsr failed: %v", err)
+	}
+	if !strings.Contains(out, "$1000.l") || strings.Contains(out, "sub_1000:") {
+		t.Fatalf("expected literal $1000.l without EOF label, got:\n%s", out)
+	}
+
+	// Odd non-zero byte before 5 zero bytes must emit even dc.b (2 bytes) + ds.l 1 (4 bytes) = 6 bytes.
+	dataOut := analyzeAndFormatData([]byte{0x41, 0x00, 0x00, 0x00, 0x00, 0x00})
+	if !strings.Contains(dataOut, "dc.b    $41,$00") || !strings.Contains(dataOut, "ds.l    1") {
+		t.Fatalf("expected even dc.b + ds.l 1, got:\n%s", dataOut)
+	}
+
 	// Non-zero upper byte in ori.b #0,d0 (0x0000 0xFF00 x2) must NOT collapse to ds.l.
-	out, err := Disassemble([]byte{0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00})
+	out, err = Disassemble([]byte{0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00})
 	if err != nil {
 		t.Fatalf("Disassemble failed: %v", err)
 	}

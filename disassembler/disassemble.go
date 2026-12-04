@@ -106,9 +106,9 @@ func Disassemble(code []byte) (string, error) {
 			q.push(addr + inst.Size)
 		}
 
-		// Register any PC-relative operand targets now so backward/self references
+		// Register any in-bounds PC-relative operand targets now so backward/self references
 		// always have labels defined before Stage 3 emits them.
-		registerPCRelativeTargets(inst.Operands, inst.Address, labelTargets)
+		registerPCRelativeTargets(inst.Mnemonic, inst.Operands, inst.Address, uint32(len(code)), labelTargets)
 
 		isSubroutineCall := inst.Mnemonic == "jsr" || strings.HasPrefix(inst.Mnemonic, "bsr")
 		isJump := inst.Mnemonic == "jmp"
@@ -126,7 +126,7 @@ func Disassemble(code []byte) (string, error) {
 				target = int64(offsetPC) + pcDisp
 			}
 
-			if target >= 0 {
+			if target >= 0 && uint32(target) < uint32(len(code)) {
 				targetAddr := uint32(target)
 				if targetAddr%2 == 0 {
 					q.push(targetAddr)
@@ -219,9 +219,16 @@ func Disassemble(code []byte) (string, error) {
 				if code[scanPC] != 0 || code[scanPC+1] != 0 || code[scanPC+2] != 0 || code[scanPC+3] != 0 {
 					break
 				}
-				// Stop at label boundaries so labels remain addressable.
+				// Stop at label boundaries (including interior offsets) so labels remain addressable.
 				if count > 0 {
-					if _, hasLabel := labelTargets[scanPC]; hasLabel {
+					hasInteriorLabel := false
+					for off := uint32(0); off < 4; off++ {
+						if _, hasLabel := labelTargets[scanPC+off]; hasLabel {
+							hasInteriorLabel = true
+							break
+						}
+					}
+					if hasInteriorLabel {
 						break
 					}
 				}
@@ -246,16 +253,16 @@ func Disassemble(code []byte) (string, error) {
 				if offset, ok := parseBranchOffsetOK(inst.Operands); ok {
 					target = int64(offsetPC) + int64(offset)
 				}
-			} else if absAddr := parseAbsoluteAddress(inst.Operands); absAddr >= 0 {
-				target = int64(absAddr)
+			} else if !strings.HasSuffix(strings.ToLower(inst.Operands), ".w") {
+				// Preserve absolute short ($xxxx.w) on jmp/jsr so reassembly doesn't
+				// expand a 4-byte instruction to 6-byte absolute long.
+				if absAddr := parseAbsoluteAddress(inst.Operands); absAddr >= 0 {
+					target = int64(absAddr)
+				}
 			}
-			if target >= 0 {
+			if target >= 0 && uint32(target) < totalLen {
 				labelType := JumpTarget
 				targetAddr := uint32(target)
-				// Use the labelTargets map (populated during control-flow analysis)
-				// to determine the label type and render a label reference. This
-				// ensures branches reference emitted labels even if the target is in
-				// a data region.
 				if lt, exists := labelTargets[targetAddr]; exists {
 					labelType = lt
 				} else {
@@ -284,9 +291,8 @@ func Disassemble(code []byte) (string, error) {
 			}
 		}
 
-		// Resolve PC-relative operands to labels. The displacement in
-		// (disp,pc) encodes target = instruction_address + 2 + disp.
-		finalOperands = resolvePCRelativeOperands(finalOperands, inst.Address, labelTargets)
+		// Resolve PC-relative operands to labels.
+		finalOperands = resolvePCRelativeOperands(inst.Mnemonic, finalOperands, inst.Address, totalLen, labelTargets)
 
 		// Normalize some operand forms for assembly compatibility. The decode
 		// routines return canonical forms used by unit tests; however the
@@ -337,7 +343,7 @@ func DisassembleFile(path string) (string, error) {
 
 // isTerminal checks if an instruction unconditionally stops linear execution.
 func isTerminal(mn string) bool {
-	return mn == "rts" || mn == "rte" || mn == "rtr" || mn == "jmp" || strings.HasPrefix(mn, "bra")
+	return mn == "rts" || mn == "rte" || mn == "rtr" || mn == "jmp" || mn == "illegal" || mn == "dc.w" || strings.HasPrefix(mn, "bra")
 }
 
 // decode returns mnemonic, operand string, and number of extra bytes consumed.
@@ -366,8 +372,11 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 		}
 		if (op & 0xFFF8) == cpu.OPLINK {
 			reg := op & 7
-			disp, used := readImmediateBySize(code, pc, 1)
-			return "link", fmt.Sprintf("a%d,%s", reg, disp), used
+			if pc+2 > len(code) {
+				return "link", fmt.Sprintf("a%d,#<trunc>", reg), 0
+			}
+			disp := int16(binary.BigEndian.Uint16(code[pc:]))
+			return "link", fmt.Sprintf("a%d,#%d", reg, disp), 2
 		}
 		if (op & 0xFFF8) == cpu.OPUNLK {
 			reg := op & 7
@@ -433,8 +442,11 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 			imm = 8
 		}
 		size := (op >> 6) & 3
-		sizeStr := SizeSuffix(size)
 		ea := op & 0x3F
+		if size == 3 || !isAlterableEA(ea) || (size == 0 && ((ea>>3)&7) == 1) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+		sizeStr := SizeSuffix(size)
 		eaText, used := DecodeEA(ea, pc, code, size)
 		if (op & 0x0100) != 0 {
 			return "subq" + sizeStr, fmt.Sprintf("#%d,%s", imm, eaText), used
@@ -502,6 +514,9 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 		return decodeShiftRotateGeneric(op, pc, code)
 	case (op & 0xFFC0) == cpu.OPPEA:
 		ea := op & 0x3F
+		if !isControlEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		ops, used := DecodeEA(ea, pc, code, 1)
 		return "pea", ops, used
 	case (op & 0xF1C0) == cpu.OPCHK:
@@ -509,15 +524,15 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 	case (op & 0xF1C0) == cpu.OPLEA:
 		reg := (op >> 9) & 7
 		ea := op & 0x3F
+		if !isControlEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		ops, used := DecodeEA(ea, pc, code, 0)
 		return "lea", fmt.Sprintf("%s,a%d", ops, reg), used
 	}
 
 	return "dc.w", fmt.Sprintf("0x%04x", op), 0
 }
-
-// NOTE: The old 'disassembleNodes' is no longer needed with this new architecture.
-// The helper functions below can be moved to utility.go.
 
 // addrQueue is a simple worklist queue for addresses to decode.
 type addrQueue struct {
@@ -530,8 +545,8 @@ func newQueue() *addrQueue {
 }
 
 func (q *addrQueue) push(addr uint32) {
-	if addr%2 == 1 {
-		addr-- // Align to word boundary
+	if addr%2 != 0 {
+		return
 	}
 	if !q.seen[addr] {
 		q.items = append(q.items, addr)

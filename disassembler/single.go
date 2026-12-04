@@ -29,6 +29,9 @@ func decodeSingleOperand(op uint16, pc int, code []byte) (string, string, int) {
 		}
 		if (op & 0x00C0) == 0x0000 { // NBCD
 			ea := op & 0x3F
+			if !isDataAlterableEA(ea) {
+				return "dc.w", fmt.Sprintf("0x%04x", op), 0
+			}
 			eaText, used := DecodeEA(ea, pc, code, 0)
 			return "nbcd", eaText, used
 		}
@@ -43,8 +46,11 @@ func decodeSingleOperand(op uint16, pc int, code []byte) (string, string, int) {
 	if sizeField == 3 {
 		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}
-	sizeStr := SizeSuffix(sizeField)
 	ea := op & 0x3F
+	if !isDataAlterableEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
+	sizeStr := SizeSuffix(sizeField)
 	eaText, used := DecodeEA(ea, pc, code, sizeField)
 
 	return mn + sizeStr, eaText, used

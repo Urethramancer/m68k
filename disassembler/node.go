@@ -6,7 +6,9 @@ import (
 )
 
 // parseAbsoluteAddress tries to find an absolute hex/dec address inside an EA text.
-// e.g. "(0x1234).w", "(0x001000).l" or "0x2000" -> returns integer address or -1.
+// e.g. "$1234.w", "$001000.l" or "4096" -> returns integer address or -1.
+// Absolute short addresses with bit 15 set ($8000.w..$ffff.w) sign-extend to
+// high 24-bit space on MC68000 and return -1.
 func parseAbsoluteAddress(op string) int {
 	if op == "" {
 		return -1
@@ -20,7 +22,10 @@ func parseAbsoluteAddress(op string) int {
 		}
 		if j > i+1 {
 			sub := op[i+1 : j]
-			if v, err := strconv.ParseInt(sub, 16, 32); err == nil {
+			if v, err := strconv.ParseInt(sub, 16, 64); err == nil {
+				if strings.HasSuffix(strings.ToLower(op), ".w") && v >= 0x8000 && v <= 0xFFFF {
+					return -1
+				}
 				return int(v)
 			}
 		}

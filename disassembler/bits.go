@@ -16,6 +16,14 @@ func decodeBitManipulation(op uint16, pc int, code []byte) (string, string, int)
 
 	// Static (immediate) form: 0000 1000 ...
 	if (op & 0xFF00) == 0x0800 {
+		ea = op & 0x3F
+		if opType == 0 { // BTST
+			if !isDataEA(ea) || ea == 0x3C {
+				return "dc.w", fmt.Sprintf("0x%04x", op), 0
+			}
+		} else if !isDataAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		var immText string
 		if pc < 0 || pc+2 > len(code) {
 			immText = "#<trunc>"
@@ -24,7 +32,6 @@ func decodeBitManipulation(op uint16, pc int, code []byte) (string, string, int)
 			immText = fmt.Sprintf("#%d", code[pc+1])
 			used += 2
 		}
-		ea = op & 0x3F
 
 		var size uint16
 		// Destination size is .l for data register, .b for memory.
@@ -44,6 +51,13 @@ func decodeBitManipulation(op uint16, pc int, code []byte) (string, string, int)
 	// Dynamic (register) form: 0000 RRR 1 ...
 	reg := (op >> 9) & 7
 	ea = op & 0x3F
+	if opType == 0 { // BTST
+		if !isDataEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	} else if !isDataAlterableEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 
 	var size uint16
 	var sizeStr string

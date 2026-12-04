@@ -34,6 +34,12 @@ func decodeMoveGeneral(op uint16, pc int, code []byte) (string, string, int) {
 
 	srcEA := uint16(((op>>3)&0x7)<<3) | uint16(op&0x7)
 	dstEA := uint16(((op>>6)&0x7)<<3) | uint16((op>>9)&0x7)
+	if !isValidEA(srcEA) || (sizeBits == 1 && ((srcEA>>3)&7) == 1) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
+	if dstMode != 1 && !isDataAlterableEA(dstEA) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	srcText, cons1 := DecodeEA(srcEA, pc, code, eaSize)
 	dstText, cons2 := DecodeEA(dstEA, pc+cons1, code, eaSize)
 
@@ -56,10 +62,22 @@ func decodeMovem(op uint16, pc int, code []byte) (string, string, int) {
 	}
 
 	ea := op & 0x3F
+	if isLoad {
+		if !isMovemLoadEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	} else {
+		if !isMovemStoreEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+	}
 	if pc+2 > len(code) {
 		return "movem" + size, "?", 0
 	}
 	mask := binary.BigEndian.Uint16(code[pc:])
+	if mask == 0 {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	// Register-to-memory MOVEM with predecrement -(An) stores a bit-reversed mask.
 	if !isLoad && ((ea>>3)&7) == 4 {
 		mask = bits.Reverse16(mask)
@@ -121,13 +139,24 @@ func decodeMoveSystemRegister(op uint16, pc int, code []byte) (string, string, i
 	}
 
 	ea := op & 0x3F
-	eaText, used := DecodeEA(ea, pc, code, 1)
 	switch op & 0xFFC0 {
 	case cpu.OPMOVEFromSR:
+		if !isDataAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+		eaText, used := DecodeEA(ea, pc, code, 1)
 		return "move", fmt.Sprintf("sr,%s", eaText), used
 	case cpu.OPMOVEToCCR:
+		if !isDataEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+		eaText, used := DecodeEA(ea, pc, code, 1)
 		return "move", fmt.Sprintf("%s,ccr", eaText), used
 	case cpu.OPMOVEToSR:
+		if !isDataEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+		eaText, used := DecodeEA(ea, pc, code, 1)
 		return "move", fmt.Sprintf("%s,sr", eaText), used
 	}
 	return "dc.w", fmt.Sprintf("0x%04x", op), 0

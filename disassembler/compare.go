@@ -10,6 +10,9 @@ func decodeCmp(op uint16, pc int, code []byte) (string, string, int) {
 
 	// Check CMPA.W (opmode=3) and CMPA.L (opmode=7) first, since CMPA.L has bit 8 set.
 	if opmode == 3 || opmode == 7 {
+		if !isValidEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		var size uint16 = 1
 		sizeStr := ".w"
 		if opmode == 7 {
@@ -22,6 +25,9 @@ func decodeCmp(op uint16, pc int, code []byte) (string, string, int) {
 
 	// Bit 8 (0x0100) with opmode 4, 5, 6 is EOR Dn,<ea>.
 	if (op & 0x0100) != 0 {
+		if !isDataAlterableEA(ea) {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		var size uint16
 		var sizeStr string
 		switch opmode {
@@ -43,6 +49,9 @@ func decodeCmp(op uint16, pc int, code []byte) (string, string, int) {
 
 	// Standard CMP <ea>,Dn (opmode 0, 1, 2).
 	size := opmode
+	if !isValidEA(ea) || (size == 0 && ((ea>>3)&7) == 1) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	sizeStr := SizeSuffix(size)
 	eaText, used := DecodeEA(ea, pc, code, size)
 	return "cmp" + sizeStr, fmt.Sprintf("%s,d%d", eaText, reg), used
@@ -52,6 +61,9 @@ func decodeCmp(op uint16, pc int, code []byte) (string, string, int) {
 func decodeChk(op uint16, pc int, code []byte) (string, string, int) {
 	reg := (op >> 9) & 7
 	ea := op & 0x3F
+	if !isDataEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	// Size is always .w for CHK on MC68000
 	eaText, used := DecodeEA(ea, pc, code, 1)
 	return "chk.w", fmt.Sprintf("%s,d%d", eaText, reg), used
@@ -76,6 +88,9 @@ func decodeCmpm(op uint16) (string, string, int) {
 func decodeTas(op uint16, pc int, code []byte) (string, string, int) {
 	// The size is implicitly byte.
 	ea := op & 0x3F
+	if !isDataAlterableEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	eaText, used := DecodeEA(ea, pc, code, 0)
 	return "tas", eaText, used
 }

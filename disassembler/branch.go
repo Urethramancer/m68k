@@ -37,28 +37,19 @@ func decodeBranch(op uint16, code []byte, pc int) (string, string, int) {
 	}
 
 	disp8 := uint8(op & 0xFF)
-	// short (8-bit) displacement — omit size suffix for compactness (tests
-	// and canonical output expect the base mnemonic without '.s').
-	if disp8 != 0x00 && disp8 != 0xFF {
+	// On MC68000, any non-zero disp8 (including 0xFF = -1) is a short 8-bit displacement;
+	// disp8 == 0x00 introduces a 16-bit word displacement.
+	if disp8 != 0x00 {
 		val := int8(disp8)
 		return name, formatDisp(int64(val)), 0
 	}
 
 	// word displacement
-	if disp8 == 0x00 {
-		if pc+2 > len(code) {
-			return name + ".w", "?", 0
-		}
-		w := int16(binary.BigEndian.Uint16(code[pc:]))
-		return name + ".w", formatDisp(int64(w)), 2
+	if pc+2 > len(code) {
+		return name + ".w", "?", 0
 	}
-
-	// long displacement (0xFF)
-	if pc+4 > len(code) {
-		return name + ".l", "?", 0
-	}
-	l := int32(binary.BigEndian.Uint32(code[pc:]))
-	return name + ".l", formatDisp(int64(l)), 4
+	w := int16(binary.BigEndian.Uint16(code[pc:]))
+	return name + ".w", formatDisp(int64(w)), 2
 }
 
 func condName(cond uint16) string {
@@ -103,6 +94,9 @@ func decodeJmpJsr(op uint16, pc int, code []byte) (string, string, int) {
 	}
 
 	ea := op & 0x3F
+	if !isControlEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	var size uint16 = 1 // Default to word
 	if (ea >> 3) == 7 { // Mode 7
 		if (ea & 7) == 1 { // Long
@@ -120,6 +114,9 @@ func decodeScc(op uint16, pc int, code []byte) (string, string, int) {
 	mn := "s" + condName(cond)
 
 	ea := op & 0x3F
+	if !isDataAlterableEA(ea) {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	eaText, used := DecodeEA(ea, pc, code, 0)
 	return mn, eaText, used
 }
