@@ -49,14 +49,11 @@ jobs:
           echo "name:        ${{ steps.import_gpg.outputs.name }}"
           echo "email:       ${{ steps.import_gpg.outputs.email }}"
 
-      - name: Map secret -> GITHUB_TOKEN
-        run: |
-          echo "GITHUB_TOKEN=${{ secrets.GORELEASER_TOKEN }}" >> $GITHUB_ENV
-
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v4
+        uses: goreleaser/goreleaser-action@v6
         with:
           version: latest
-          args: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' && 'release --snapshot --skip-publish --skip-sign' || 'release' }}
+          args: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' && 'release --snapshot --skip=publish,sign' || 'release' }}
         env:
+          GITHUB_TOKEN: ${{ secrets.GORELEASER_TOKEN }}
           GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}

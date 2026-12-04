@@ -1,6 +1,9 @@
 /bin
+/dist
 /*.bin
 /*.asm
 /asm68
 /dis68
 /run68
+coverage.out
+.DS_Store

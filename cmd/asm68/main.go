@@ -10,6 +10,11 @@ import (
 	"github.com/grimdork/climate/str"
 )
 
+var (
+	version = "dev"
+	date    = "unknown"
+)
+
 func main() {
 	opt := arg.New("asm68")
 	opt.SetDefaultHelp(true)
@@ -19,7 +24,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = opt.SetOption(arg.GroupDefault, "o", "out", "Binary output file (default: stdout)", "", false, arg.VarString, nil)
+	err = opt.SetOption(arg.GroupDefault, "o", "out", "Binary output file (default: hexdump to stdout)", "", false, arg.VarString, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error setting option: %v\n", err)
 		os.Exit(1)
@@ -29,8 +34,7 @@ func main() {
 	if err != nil {
 		if err == arg.ErrNoArgs {
 			opt.PrintHelp()
-			return
-
+			os.Exit(1)
 		}
 
 		fmt.Fprintf(os.Stderr, "Error parsing arguments: %v\n", err)
@@ -68,7 +72,7 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Read %d bytes of source code.\n", count)
+	fmt.Fprintf(os.Stderr, "Read %d bytes of source code.\n", count)
 	code, err := assembler.Assemble(src.String(), 0)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Assembly error: %v\n", err)

@@ -8,6 +8,11 @@ import (
 	"github.com/grimdork/climate/arg"
 )
 
+var (
+	version = "dev"
+	date    = "unknown"
+)
+
 func main() {
 	opt := arg.New("dis68")
 	opt.SetDefaultHelp(true)
@@ -27,7 +32,7 @@ func main() {
 	if err != nil {
 		if err == arg.ErrNoArgs {
 			opt.PrintHelp()
-			return
+			os.Exit(1)
 		}
 
 		fmt.Fprintf(os.Stderr, "Error parsing arguments: %v\n", err)

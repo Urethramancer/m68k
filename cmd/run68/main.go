@@ -14,9 +14,12 @@ import (
 )
 
 var (
+	version = "dev"
+	date    = "unknown"
+
 	// Configuration flags
-	loadAddress = flag.Uint64("load", 0x0000, "Load address for binary files (hex).")
-	pcAddress   = flag.Uint64("pc", 0, "Initial program counter (hex), defaults to load address.")
+	loadAddress = flag.String("load", "0", "Load address for binary and assembly files (hex).")
+	pcAddress   = flag.String("pc", "", "Initial program counter (hex), defaults to load address.")
 	maxCycles   = flag.Int("cycles", 1000000, "Maximum number of instructions to execute.")
 
 	// Register value flags
@@ -52,9 +55,13 @@ func main() {
 		log.Fatalf("Error setting registers: %v", err)
 	}
 
+	startAddress, err := parseHexUint32(*loadAddress)
+	if err != nil {
+		log.Fatalf("Invalid load address %q: %v", *loadAddress, err)
+	}
+
 	// Load code based on file extension
 	var code []byte
-	var startAddress uint32
 	ext := strings.ToLower(filepath.Ext(filename))
 
 	switch ext {
@@ -64,11 +71,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("Couldn't read source file: %v", err)
 		}
-		code, err = assembler.Assemble(string(sourceBytes), 0)
+		code, err = assembler.Assemble(string(sourceBytes), startAddress)
 		if err != nil {
 			log.Fatalf("Assembly failed: %v", err)
 		}
-		startAddress = 0
 		if err := v.LoadCode(startAddress, code); err != nil {
 			log.Fatalf("Failed to load code: %v", err)
 		}
@@ -79,7 +85,6 @@ func main() {
 		if err != nil {
 			log.Fatalf("Couldn't read binary file: %v", err)
 		}
-		startAddress = uint32(*loadAddress)
 		if err := v.LoadCode(startAddress, code); err != nil {
 			log.Fatalf("Failed to load binary: %v", err)
 		}
@@ -88,9 +93,13 @@ func main() {
 		log.Fatalf("Unknown file extension: %s. Use .asm, .s, .bin, or .m68", ext)
 	}
 
-	// Set program counter, overriding assembler ORG if specified
-	if *pcAddress != 0 {
-		v.CPU.PC = uint32(*pcAddress)
+	// Set program counter, overriding load address if specified
+	if *pcAddress != "" {
+		pc, err := parseHexUint32(*pcAddress)
+		if err != nil {
+			log.Fatalf("Invalid program counter %q: %v", *pcAddress, err)
+		}
+		v.CPU.PC = pc
 	} else {
 		v.CPU.PC = startAddress
 	}
@@ -106,12 +115,13 @@ func main() {
 		if !v.CPU.Running {
 			break
 		}
+		pcBefore := v.CPU.PC
 		err := v.CPU.Execute()
 		if err != nil {
 			log.Printf("\n--- CPU State at Failure ---")
 			v.DumpRegisters()
 			log.Fatalf("\nCPU execution failed after %d instructions: %s at 0x%08X",
-				executedCycles+1, err, v.CPU.PC-2)
+				executedCycles+1, err, pcBefore)
 		}
 	}
 
@@ -119,28 +129,40 @@ func main() {
 	v.DumpRegisters()
 
 	if executedCycles >= *maxCycles {
-		log.Printf("\nExecution finished: Maximum cycle count (%d) reached.", *maxCycles)
+		log.Printf("\nExecution finished: Maximum instruction count (%d) reached.", *maxCycles)
 	} else {
 		log.Printf("\nExecution finished successfully after %d instructions.", executedCycles)
 	}
+}
+
+func parseHexUint32(s string) (uint32, error) {
+	cleaned := strings.TrimSpace(s)
+	cleaned = strings.TrimPrefix(cleaned, "0x")
+	cleaned = strings.TrimPrefix(cleaned, "0X")
+	cleaned = strings.TrimPrefix(cleaned, "$")
+	val, err := strconv.ParseUint(cleaned, 16, 32)
+	if err != nil {
+		return 0, err
+	}
+	return uint32(val), nil
 }
 
 // setRegisters parses the string flags and sets CPU registers.
 func setRegisters(v *vm.VM) error {
 	for i := 0; i < 8; i++ {
 		if regD[i] != "" {
-			val, err := strconv.ParseUint(strings.TrimPrefix(regD[i], "0x"), 16, 32)
+			val, err := parseHexUint32(regD[i])
 			if err != nil {
 				return fmt.Errorf("invalid value for d%d: %w", i, err)
 			}
-			v.CPU.D[i] = uint32(val)
+			v.CPU.D[i] = val
 		}
 		if regA[i] != "" {
-			val, err := strconv.ParseUint(strings.TrimPrefix(regA[i], "0x"), 16, 32)
+			val, err := parseHexUint32(regA[i])
 			if err != nil {
 				return fmt.Errorf("invalid value for a%d: %w", i, err)
 			}
-			v.CPU.A[i] = uint32(val)
+			v.CPU.A[i] = val
 		}
 	}
 	return nil

@@ -2,15 +2,15 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
-  pull_request:
-    types: [closed]
+  pull_request: {}
   workflow_dispatch: {}
 
 jobs:
   run-checks:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.merged == true) || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -18,7 +18,7 @@ jobs:
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
           - runner: macos-latest
@@ -52,7 +52,7 @@ jobs:
         run: |
           set -e
           go install honnef.co/go/tools/cmd/staticcheck@latest
-          PATH="$(go env GOPATH)/bin:$PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Run staticcheck
         run: |
@@ -60,7 +60,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          go test -covermode=atomic -coverprofile=coverage.out ./...
+          go test -race -covermode=atomic -coverprofile=coverage.out ./...
 
       - name: Upload coverage
         uses: actions/upload-artifact@v6
