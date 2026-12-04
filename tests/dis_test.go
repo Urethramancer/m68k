@@ -225,7 +225,7 @@ func TestLogicalRegister(t *testing.T) {
 		ops  string
 	}{
 		// AND
-		{0xC141, "and.w", "d0,d1"},   // Dn -> Dn
+		{0xC240, "and.w", "d0,d1"},   // Dn -> Dn (EA -> Dn form)
 		{0xC041, "and.w", "d1,d0"},   // Dn <- Dn
 		{0xC150, "and.w", "d0,(a0)"}, // Dn -> (An)
 		{0xC050, "and.w", "(a0),d0"}, // (An) -> Dn
@@ -256,7 +256,8 @@ func TestSingleOperandInstructions(t *testing.T) {
 		{0x4200, "clr.b", "d0"},
 		{0x4241, "clr.w", "d1"},
 		{0x4282, "clr.l", "d2"},
-		{0x4250, "clr.b", "(a0)"},
+		{0x4210, "clr.b", "(a0)"},
+		{0x4250, "clr.w", "(a0)"},
 		// NEG
 		{0x4410, "neg.b", "(a0)"},
 		{0x4441, "neg.w", "d1"},
@@ -265,7 +266,8 @@ func TestSingleOperandInstructions(t *testing.T) {
 		{0x4042, "negx.w", "d2"},
 		// NOT
 		{0x4603, "not.b", "d3"},
-		{0x4651, "not.w", "(a1)+"},
+		{0x4651, "not.w", "(a1)"},
+		{0x4659, "not.w", "(a1)+"},
 		// NBCD
 		{0x4804, "nbcd", "d4"},
 		// TST

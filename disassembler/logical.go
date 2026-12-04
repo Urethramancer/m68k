@@ -9,6 +9,9 @@ import (
 // Immediate logical/arithmetic (ORI, ANDI, ADDI, SUBI, EORI, CMPI)
 func decodeImmediateLogical(op uint16, pc int, code []byte) (string, string, int) {
 	sizeBits := (op >> 6) & 0x3
+	if sizeBits == 3 {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	var mn string
 
 	switch op & 0xFF00 {
@@ -43,10 +46,7 @@ func decodeLogical(op uint16, pc int, code []byte) (string, string, int) {
 		mn = "and"
 	case cpu.OPOR:
 		mn = "or"
-	case 0xB000: // EOR is in this range
-		mn = "eor"
 	default:
-		// This case should ideally not be reached if called correctly.
 		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}
 
@@ -119,7 +119,7 @@ func decodeImmediateToSystemRegister(op uint16, pc int, code []byte) (string, st
 		reg = "sr"
 		size = 1 // word
 	default:
-		return "dc.w", fmt.Sprintf("$%04x", op), 0
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}
 
 	immText, used := readImmediateBySize(code, pc, size)

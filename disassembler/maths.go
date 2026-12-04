@@ -7,48 +7,56 @@ import (
 )
 
 func decodeAdd(op uint16, pc int, code []byte) (string, string, int) {
-	size := (op >> 6) & 3
-	sizeStr := SizeSuffix(size)
-	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
 	reg := (op >> 9) & 7
 	ea := op & 0x3F
-	eaText, used := DecodeEA(ea, pc, code, size)
 
-	// ADDA detection: bits 8..6 == 0b111 (0x01C0)
-	if (op & 0x01C0) == 0x01C0 {
-		// ADDA always: EA -> An
+	// ADDA.W (opmode=011, bits 8..6=0x00C0) and ADDA.L (opmode=111, bits 8..6=0x01C0).
+	if (op & 0x00C0) == 0x00C0 {
+		var eaSize uint16 = 1
+		sizeStr := ".w"
+		if (op & 0x0100) != 0 {
+			eaSize = 2
+			sizeStr = ".l"
+		}
+		eaText, used := DecodeEA(ea, pc, code, eaSize)
 		return "adda" + sizeStr, fmt.Sprintf("%s,a%d", eaText, reg), used
 	}
 
-	// Standard ADD: direction matters.
+	size := (op >> 6) & 3
+	sizeStr := SizeSuffix(size)
+	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
+	eaText, used := DecodeEA(ea, pc, code, size)
+
 	if dir {
-		// Dn -> EA
 		return "add" + sizeStr, fmt.Sprintf("d%d,%s", reg, eaText), used
 	}
-	// EA -> Dn
 	return "add" + sizeStr, fmt.Sprintf("%s,d%d", eaText, reg), used
 }
 
 func decodeSub(op uint16, pc int, code []byte) (string, string, int) {
-	size := (op >> 6) & 3
-	sizeStr := SizeSuffix(size)
-	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
 	reg := (op >> 9) & 7
 	ea := op & 0x3F
-	eaText, used := DecodeEA(ea, pc, code, size)
 
-	// SUBA detection: bits 8..6 == 0b111 (0x01C0)
-	if (op & 0x01C0) == 0x01C0 {
-		// SUBA always: EA -> An
+	// SUBA.W (opmode=011) and SUBA.L (opmode=111).
+	if (op & 0x00C0) == 0x00C0 {
+		var eaSize uint16 = 1
+		sizeStr := ".w"
+		if (op & 0x0100) != 0 {
+			eaSize = 2
+			sizeStr = ".l"
+		}
+		eaText, used := DecodeEA(ea, pc, code, eaSize)
 		return "suba" + sizeStr, fmt.Sprintf("%s,a%d", eaText, reg), used
 	}
 
-	// Standard SUB: direction matters.
+	size := (op >> 6) & 3
+	sizeStr := SizeSuffix(size)
+	dir := (op & 0x0100) != 0 // 0 = EA -> Dn, 1 = Dn -> EA
+	eaText, used := DecodeEA(ea, pc, code, size)
+
 	if dir {
-		// Dn -> EA
 		return "sub" + sizeStr, fmt.Sprintf("d%d,%s", reg, eaText), used
 	}
-	// EA -> Dn
 	return "sub" + sizeStr, fmt.Sprintf("%s,d%d", eaText, reg), used
 }
 
@@ -64,37 +72,52 @@ func decodeAddxSubx(op uint16, pc int, code []byte) (string, string, int) {
 	}
 
 	sizeBits := (op >> 6) & 0x3
+	if sizeBits == 3 {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	mn := base + SizeSuffix(sizeBits)
 
 	src := op & 7
 	dst := (op >> 9) & 7
-	mode := (op >> 3) & 7
+	rm := (op >> 3) & 1
 
-	switch mode {
-	case 0: // register form
+	if rm == 0 {
 		return mn, fmt.Sprintf("d%d,d%d", src, dst), 0
-	case 4: // predecrement form
+	}
+	return mn, fmt.Sprintf("-(a%d),-(a%d)", src, dst), 0
+}
+
+// decodeBcd decodes ABCD and SBCD instructions.
+func decodeBcd(op uint16) (string, string, int) {
+	mn := "abcd"
+	if (op & 0xF000) == 0x8000 {
+		mn = "sbcd"
+	}
+	src := op & 7
+	dst := (op >> 9) & 7
+	if (op & 0x0008) != 0 {
 		return mn, fmt.Sprintf("-(a%d),-(a%d)", src, dst), 0
 	}
-
-	ea := uint16((mode << 3) | src)
-	eaText, used := DecodeEA(ea, pc, code, sizeBits)
-	return mn, fmt.Sprintf("%s,d%d", eaText, dst), used
+	return mn, fmt.Sprintf("d%d,d%d", src, dst), 0
 }
 
 // decodeMulDiv decodes MULS, MULU, DIVS, DIVU.
 func decodeMulDiv(op uint16, pc int, code []byte) (string, string, int) {
 	var mn string
-	opType := (op >> 11) & 0x1F
-	switch opType {
-	case 0x18: // 11000 = MULU
-		mn = "mulu.w"
-	case 0x19: // 11001 = MULS
-		mn = "muls.w"
-	case 0x10: // 10000 = DIVU
-		mn = "divu.w"
-	case 0x11: // 10001 = DIVS
-		mn = "divs.w"
+	isSigned := (op & 0x0100) != 0
+	switch op & 0xF000 {
+	case cpu.OPAND: // 0xC000
+		if isSigned {
+			mn = "muls.w"
+		} else {
+			mn = "mulu.w"
+		}
+	case cpu.OPOR: // 0x8000
+		if isSigned {
+			mn = "divs.w"
+		} else {
+			mn = "divu.w"
+		}
 	default:
 		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}

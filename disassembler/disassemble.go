@@ -335,7 +335,7 @@ func isTerminal(mn string) bool {
 func decode(op uint16, pc int, code []byte) (string, string, int) {
 	// Handle dense 0x4E00 opcode space first with specific, ordered checks
 	if (op & 0xFF00) == 0x4E00 {
-		if (op&0xFFF0) == cpu.OPMOVEToUSP || (op&0xFFF0) == cpu.OPMOVEFromUSP {
+		if (op & 0xFFF0) == cpu.OPMOVEToUSP {
 			return decodeMoveSystemRegister(op, pc, code)
 		}
 		switch op {
@@ -406,11 +406,11 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 
 	hi := op & 0xF000
 	switch {
-	case (op & 0xF0C8) == cpu.OPDBcc:
+	case (op & 0xF0F8) == cpu.OPDBcc:
 		return decodeDbcc(op, pc, code)
 	case (op & 0xF0C0) == cpu.OPScc:
 		return decodeScc(op, pc, code)
-	case hi == cpu.OPMOVEQ:
+	case hi == cpu.OPMOVEQ && (op&0x0100) == 0:
 		reg := (op >> 9) & 7
 		imm8 := int8(op & 0xFF)
 		return "moveq", fmt.Sprintf("#%d,d%d", imm8, reg), 0
@@ -432,40 +432,40 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 		}
 		return "addq" + sizeStr, fmt.Sprintf("#%d,%s", imm, eaText), used
 	case (op & 0xF000) == cpu.OPAND:
+		if (op & 0xF1F0) == 0xC100 {
+			return decodeBcd(op)
+		}
 		if (op & 0xF100) == 0xC100 {
 			opmode := (op >> 3) & 0x1F
-			if opmode == 0b01001 || opmode == 0b10001 {
+			if opmode == 0b01000 || opmode == 0b01001 || opmode == 0b10001 {
 				return decodeExg(op)
 			}
-			if opmode == 0b01000 {
-				regX := (op >> 9) & 7
-				regY := op & 7
-				if regX == regY {
-					return decodeExg(op)
-				}
-			}
 		}
-		if (op&0xF0C0) == cpu.OPMULU || (op&0xF0C0) == cpu.OPMULS {
+		if (op & 0x00C0) == 0x00C0 {
 			return decodeMulDiv(op, pc, code)
 		}
 		return decodeLogical(op, pc, code)
 	case (op & 0xF000) == cpu.OPOR:
-		if (op&0xF0C0) == cpu.OPDIVU || (op&0xF0C0) == cpu.OPDIVS {
+		if (op & 0xF1F0) == 0x8100 {
+			return decodeBcd(op)
+		}
+		if (op & 0x00C0) == 0x00C0 {
 			return decodeMulDiv(op, pc, code)
 		}
 		return decodeLogical(op, pc, code)
 	case (op & 0xF000) == 0xD000:
+		if (op&0x0130) == 0x0100 && (op&0x00C0) != 0x00C0 {
+			return decodeAddxSubx(op, pc, code)
+		}
 		return decodeAdd(op, pc, code)
 	case (op & 0xF000) == 0x9000:
+		if (op&0x0130) == 0x0100 && (op&0x00C0) != 0x00C0 {
+			return decodeAddxSubx(op, pc, code)
+		}
 		return decodeSub(op, pc, code)
 	case (op & 0xF000) == 0xB000:
-		if (op & 0xF138) == 0xB108 {
+		if (op&0xF138) == 0xB108 && (op&0x00C0) != 0x00C0 {
 			return decodeCmpm(op)
-		}
-		if (op&0x0100) == 0 && (op&0x00C0) != 0 {
-			if (op & 0x01F8) == 0x0180 {
-				return decodeChk(op, pc, code)
-			}
 		}
 		return decodeCmp(op, pc, code)
 	case (op & 0xFFC0) == cpu.OPMOVEFromSR,
@@ -489,14 +489,14 @@ func decode(op uint16, pc int, code []byte) (string, string, int) {
 		return decodeSwap(op)
 	case (op & 0xFB80) == 0x4880:
 		return decodeMovem(op, pc, code)
-	case (op&0xF100) == cpu.OPADDX || (op&0xF100) == cpu.OPSUBX:
-		return decodeAddxSubx(op, pc, code)
 	case hi == cpu.OPShiftRotateBase:
-		return decodeShiftRotateGeneric(op)
+		return decodeShiftRotateGeneric(op, pc, code)
 	case (op & 0xFFC0) == cpu.OPPEA:
 		ea := op & 0x3F
 		ops, used := DecodeEA(ea, pc, code, 1)
 		return "pea", ops, used
+	case (op & 0xF1C0) == cpu.OPCHK:
+		return decodeChk(op, pc, code)
 	case (op & 0xF1C0) == cpu.OPLEA:
 		reg := (op >> 9) & 7
 		ea := op & 0x3F

@@ -2,62 +2,50 @@ package disassembler
 
 import "fmt"
 
-// CMP / EOR
+// CMP / CMPA / EOR
 func decodeCmp(op uint16, pc int, code []byte) (string, string, int) {
 	opmode := (op >> 6) & 7
 	reg := (op >> 9) & 7
-	var size uint16
-	var sizeStr string
-	var mn string
+	ea := op & 0x3F
 
-	// Bit 8 (0x0100) distinguishes CMP/CMPA from EOR.
+	// Check CMPA.W (opmode=3) and CMPA.L (opmode=7) first, since CMPA.L has bit 8 set.
+	if opmode == 3 || opmode == 7 {
+		var size uint16 = 1
+		sizeStr := ".w"
+		if opmode == 7 {
+			size = 2
+			sizeStr = ".l"
+		}
+		eaText, used := DecodeEA(ea, pc, code, size)
+		return "cmpa" + sizeStr, fmt.Sprintf("%s,a%d", eaText, reg), used
+	}
+
+	// Bit 8 (0x0100) with opmode 4, 5, 6 is EOR Dn,<ea>.
 	if (op & 0x0100) != 0 {
-		// This is an EOR instruction. Size is encoded in the 3-bit opmode field (bits 8-6).
-		mn = "eor"
+		var size uint16
+		var sizeStr string
 		switch opmode {
 		case 4: // 100
-			size = 0 // byte
+			size = 0
 			sizeStr = ".b"
 		case 5: // 101
-			size = 1 // word
+			size = 1
 			sizeStr = ".w"
 		case 6: // 110
-			size = 2 // long
+			size = 2
 			sizeStr = ".l"
 		default:
-			// Invalid opmode for EOR Dn,<ea>
 			return "dc.w", fmt.Sprintf("0x%04x", op), 0
 		}
-		ea := op & 0x3F
 		eaText, used := DecodeEA(ea, pc, code, size)
-		// EOR is always Dn -> <ea>
-		return mn + sizeStr, fmt.Sprintf("d%d,%s", reg, eaText), used
+		return "eor" + sizeStr, fmt.Sprintf("d%d,%s", reg, eaText), used
 	}
 
-	// This is a CMP or CMPA instruction. Size is encoded differently.
-	mn = "cmp"
-	sizeField := (op >> 6) & 3
-	switch opmode {
-	case 3: // 011 - CMPA.W
-		mn = "cmpa"
-		size = 1
-		sizeStr = ".w"
-	case 7: // 111 - CMPA.L
-		mn = "cmpa"
-		size = 2
-		sizeStr = ".l"
-	default: // Standard CMP uses the 2-bit size field
-		size = sizeField
-		sizeStr = SizeSuffix(sizeField)
-	}
-
-	ea := op & 0x3F
+	// Standard CMP <ea>,Dn (opmode 0, 1, 2).
+	size := opmode
+	sizeStr := SizeSuffix(size)
 	eaText, used := DecodeEA(ea, pc, code, size)
-
-	if mn == "cmpa" {
-		return mn + sizeStr, fmt.Sprintf("%s,a%d", eaText, reg), used
-	}
-	return mn + sizeStr, fmt.Sprintf("%s,d%d", eaText, reg), used
+	return "cmp" + sizeStr, fmt.Sprintf("%s,d%d", eaText, reg), used
 }
 
 // decodeChk decodes the CHK instruction.

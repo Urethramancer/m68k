@@ -25,20 +25,31 @@ import "fmt"
 //	0xE018 → ROR.W D0
 //	0xE108 → LSL.W D0
 //	0xE118 → ROL.W D0
-func decodeShiftRotateGeneric(op uint16) (string, string, int) {
-	// Bit 8 (0x0100): 0 = right shift/rotate, 1 = left shift/rotate
+func decodeShiftRotateGeneric(op uint16, pc int, code []byte) (string, string, int) {
+	mnBases := []string{"asr", "lsr", "roxr", "ror", "asl", "lsl", "roxl", "rol"}
 	isLeft := (op & 0x0100) != 0
 
-	// Operation index bits 5–3
-	opType := (op >> 3) & 3 // 0..3 for AS/LS/ROX/ROR base
-	if isLeft {
-		opType += 4 // add 4 to select ASL/LSL/ROXL/ROL
+	// Memory shift/rotate form: 1110 0 tt d 11 eeeeee (always word-sized).
+	if (op & 0x00C0) == 0x00C0 {
+		if (op & 0x0800) != 0 {
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
+		opType := (op >> 9) & 3
+		if isLeft {
+			opType += 4
+		}
+		ea := op & 0x3F
+		eaText, used := DecodeEA(ea, pc, code, 1)
+		return mnBases[opType] + ".w", eaText, used
 	}
 
-	mnBases := []string{"asr", "lsr", "roxr", "ror", "asl", "lsl", "roxl", "rol"}
+	// Register shift/rotate form: 1110 ccc/r d sz i/r tt rrr
+	opType := (op >> 3) & 3
+	if isLeft {
+		opType += 4
+	}
 	mn := mnBases[opType]
 
-	// Bits 7–6 encode size: 00=b, 01=w, 10=l
 	switch (op >> 6) & 3 {
 	case 0:
 		mn += ".b"
@@ -48,15 +59,15 @@ func decodeShiftRotateGeneric(op uint16) (string, string, int) {
 		mn += ".l"
 	}
 
-	// Bit 5 (0x0020) distinguishes register-count (0) vs immediate-count (1) forms
-	isRegForm := (op & 0x0020) == 0
+	// Bit 5 (0x0020): 1 = register count (Dx,Dy), 0 = immediate count (#imm,Dy).
+	isRegForm := (op & 0x0020) != 0
 	if isRegForm {
 		cntReg := (op >> 9) & 7
 		dstReg := op & 7
 		return mn, fmt.Sprintf("d%d,d%d", cntReg, dstReg), 0
 	}
 
-	// Immediate count (bits 11–9, 0 means 8)
+	// Immediate count (bits 11–9, 0 means 8).
 	cnt := (op >> 9) & 7
 	if cnt == 0 {
 		cnt = 8

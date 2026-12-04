@@ -11,23 +11,31 @@ import (
 // decodeMoveGeneral decodes MOVE and MOVEA instructions.
 func decodeMoveGeneral(op uint16, pc int, code []byte) (string, string, int) {
 	sizeBits := (op >> 12) & 0x3
+	dstMode := (op >> 6) & 0x7
 	var mn string
+	var eaSize uint16
 	switch sizeBits {
 	case 1:
+		if dstMode == 1 {
+			// MOVEA.B is illegal on MC68000.
+			return "dc.w", fmt.Sprintf("0x%04x", op), 0
+		}
 		mn = "move.b"
+		eaSize = 0
 	case 2:
 		mn = "move.l"
+		eaSize = 2
 	case 3:
 		mn = "move.w"
+		eaSize = 1
 	default:
 		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	}
 
 	srcEA := uint16(((op>>3)&0x7)<<3) | uint16(op&0x7)
 	dstEA := uint16(((op>>6)&0x7)<<3) | uint16((op>>9)&0x7)
-	srcText, cons1 := DecodeEA(srcEA, pc, code, sizeBits)
-	dstText, cons2 := DecodeEA(dstEA, pc+cons1, code, sizeBits)
-	dstMode := (op >> 6) & 0x7
+	srcText, cons1 := DecodeEA(srcEA, pc, code, eaSize)
+	dstText, cons2 := DecodeEA(dstEA, pc+cons1, code, eaSize)
 
 	if dstMode == 1 {
 		if sizeBits == 2 {
@@ -122,5 +130,5 @@ func decodeMoveSystemRegister(op uint16, pc int, code []byte) (string, string, i
 	case cpu.OPMOVEToSR:
 		return "move", fmt.Sprintf("%s,sr", eaText), used
 	}
-	return "dc.w", fmt.Sprintf("$%04x", op), 0
+	return "dc.w", fmt.Sprintf("0x%04x", op), 0
 }

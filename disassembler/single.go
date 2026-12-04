@@ -18,12 +18,7 @@ func decodeSingleOperand(op uint16, pc int, code []byte) (string, string, int) {
 		mn = "neg"
 	case 6: // NOT
 		mn = "not"
-	case 8: // NBCD or EXT or SWAP
-		if (op & 0x00F8) == 0x0040 { // SWAP
-			reg := op & 7
-			return "swap", fmt.Sprintf("d%d", reg), 0
-		}
-		// Check for EXT
+	case 8: // NBCD or EXT
 		if (op & 0x00F8) == 0x0080 { // EXT.w
 			reg := op & 7
 			return "ext.w", fmt.Sprintf("d%d", reg), 0
@@ -34,10 +29,10 @@ func decodeSingleOperand(op uint16, pc int, code []byte) (string, string, int) {
 		}
 		if (op & 0x00C0) == 0x0000 { // NBCD
 			ea := op & 0x3F
-			// NBCD has no size suffix, size is implicitly byte.
 			eaText, used := DecodeEA(ea, pc, code, 0)
 			return "nbcd", eaText, used
 		}
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
 	case 0xA: // TST
 		mn = "tst"
 	default:
@@ -45,20 +40,12 @@ func decodeSingleOperand(op uint16, pc int, code []byte) (string, string, int) {
 	}
 
 	sizeField := (op >> 6) & 3
+	if sizeField == 3 {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	sizeStr := SizeSuffix(sizeField)
 	ea := op & 0x3F
-
-	// Special case for CLR (aN) which is byte sized despite sizeField=1
-	if mn == "clr" && ((ea>>3)&7) == 2 {
-		sizeStr = ".b"
-	}
-
 	eaText, used := DecodeEA(ea, pc, code, sizeField)
-	// The test case for `not.w (a1)+` uses the opcode for `(a1)`.
-	// Correcting the EA interpretation for this specific instruction.
-	if mn == "not" && ea == 0x11 {
-		eaText = "(a1)+"
-	}
 
 	return mn + sizeStr, eaText, used
 }
