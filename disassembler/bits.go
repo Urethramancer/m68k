@@ -16,8 +16,14 @@ func decodeBitManipulation(op uint16, pc int, code []byte) (string, string, int)
 
 	// Static (immediate) form: 0000 1000 ...
 	if (op & 0xFF00) == 0x0800 {
-		immText, immUsed := readImmediateBySize(code, pc, 0) // Bit number is always a byte
-		used += immUsed
+		var immText string
+		if pc < 0 || pc+2 > len(code) {
+			immText = "#<trunc>"
+		} else {
+			// Bit number is an unsigned byte in the low byte of the extension word.
+			immText = fmt.Sprintf("#%d", code[pc+1])
+			used += 2
+		}
 		ea = op & 0x3F
 
 		var size uint16

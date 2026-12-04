@@ -134,3 +134,36 @@ func encodeImmediateWords(val int64, size cpu.Size) []uint16 {
 func reverseMovemMask(mask uint16) uint16 {
 	return bits.Reverse16(mask)
 }
+
+// isDataAlterableEA reports whether op is a data alterable addressing mode on MC68000
+// (Dn, (An), (An)+, -(An), (d16,An), (d8,An,Xn), (xxx).W, (xxx).L).
+func isDataAlterableEA(op Operand) bool {
+	switch op.Mode {
+	case cpu.ModeData, cpu.ModeAddrInd, cpu.ModeAddrPostInc, cpu.ModeAddrPreDec, cpu.ModeAddrDisp, cpu.ModeAddrIndex:
+		return true
+	case cpu.ModeOther:
+		return op.Register == cpu.ModeAbsShort || op.Register == cpu.ModeAbsLong
+	default:
+		return false
+	}
+}
+
+// isMemoryAlterableEA reports whether op is a memory alterable addressing mode on MC68000
+// ((An), (An)+, -(An), (d16,An), (d8,An,Xn), (xxx).W, (xxx).L).
+func isMemoryAlterableEA(op Operand) bool {
+	return op.Mode != cpu.ModeData && isDataAlterableEA(op)
+}
+
+// isControlEA reports whether op is a control addressing mode on MC68000
+// ((An), (d16,An), (d8,An,Xn), (xxx).W, (xxx).L, (d16,PC), (d8,PC,Xn)).
+func isControlEA(op Operand) bool {
+	switch op.Mode {
+	case cpu.ModeAddrInd, cpu.ModeAddrDisp, cpu.ModeAddrIndex:
+		return true
+	case cpu.ModeOther:
+		return op.Register == cpu.ModeAbsShort || op.Register == cpu.ModeAbsLong ||
+			op.Register == cpu.ModePCRelative || op.Register == cpu.RegPCIndex
+	default:
+		return false
+	}
+}

@@ -2,7 +2,6 @@ package assembler
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/Urethramancer/m68k/cpu"
@@ -14,21 +13,40 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) (
 		return nil, fmt.Errorf("%s requires 2 operands", strings.ToUpper(mn.Value))
 	}
 	src, dst := operands[0], operands[1]
+	mnLower := strings.ToLower(mn.Value)
 
-	// MOVEQ
-	if asm.canBeMoveq(mn, src, dst) {
-		val, _ := asm.parseConstant(src.Raw)
-		// MOVEQ only supports .L (explicit .W/.B should be rejected)
+	// Explicit MOVEQ must have an immediate signed 8-bit source, Dn destination, and .L/unsuffixed size.
+	if mnLower == "moveq" {
 		if mn.Size == cpu.SizeWord || mn.Size == cpu.SizeByte {
 			return nil, fmt.Errorf("MOVEQ only supports .L size")
 		}
-		opword := uint16(cpu.OPMOVEQ)
-		opword |= (dst.Register << 9)
-		opword |= uint16(val) & 0x00FF
+		if dst.Mode != cpu.ModeData || !src.IsImmediate() {
+			return nil, fmt.Errorf("MOVEQ requires immediate source and data register destination")
+		}
+		val, err := asm.parseConstant(src.Raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MOVEQ immediate '%s': %w", src.Raw, err)
+		}
+		if val < -128 || val > 127 {
+			return nil, fmt.Errorf("MOVEQ immediate out of signed 8-bit range: %d", val)
+		}
+		opword := uint16(cpu.OPMOVEQ) | (dst.Register << 9) | (uint16(val) & 0x00FF)
 		return []uint16{opword}, nil
 	}
 
-	// MOVEA (destination must be an address register)
+	// Explicit MOVEA must target an address register.
+	if mnLower == "movea" && dst.Mode != cpu.ModeAddr {
+		return nil, fmt.Errorf("MOVEA destination must be an address register")
+	}
+
+	// Implicit MOVEQ optimization for MOVE.L #imm8, Dn
+	if asm.canBeMoveq(mn, src, dst) {
+		val, _ := asm.parseConstant(src.Raw)
+		opword := uint16(cpu.OPMOVEQ) | (dst.Register << 9) | (uint16(val) & 0x00FF)
+		return []uint16{opword}, nil
+	}
+
+	// MOVEA (destination is an address register)
 	if dst.Mode == cpu.ModeAddr {
 		var opword uint16
 		switch mn.Size {
@@ -51,6 +69,13 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) (
 	}
 
 	// General MOVE
+	if mn.Size == cpu.SizeByte && src.Mode == cpu.ModeAddr {
+		return nil, fmt.Errorf("MOVE.B with address register source is illegal")
+	}
+	if !isDataAlterableEA(dst) {
+		return nil, fmt.Errorf("MOVE destination must be data alterable: %s", dst.Raw)
+	}
+
 	opword := uint16(cpu.OPMOVE)
 	switch mn.Size {
 	case cpu.SizeByte:
@@ -67,31 +92,12 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) (
 	if err != nil {
 		return nil, err
 	}
-	// We only need the destination's extension words, not its combined EA bits.
 	_, dstExt, err := asm.encodeEA(dst, mn.Size)
 	if err != nil {
 		return nil, err
 	}
 
-	// Assemble the MOVE opword:
-	// Bits 11-9: Destination Register
-	// Bits 8-6:  Destination Mode
-	// Bits 5-0:  Source EA (Mode and Register)
 	opword |= (dst.Register << 9) | (dst.Mode << 6) | srcBits
-
-	// If source was a PC-relative label pattern and already resolvable, patch displacement.
-	if src.Mode == cpu.ModeOther && src.Register == cpu.ModePCRelative {
-		re := regexp.MustCompile(`(?i)^([a-zA-Z_][a-zA-Z0-9_]*)\(pc\)$`)
-		if m := re.FindStringSubmatch(src.Raw); m != nil {
-			label := m[1]
-			if target, ok := asm.labels[strings.ToLower(label)]; ok {
-				offset := int32(target) - int32(pc) - 2
-				if len(srcExt) > 0 {
-					srcExt[0] = uint16(int16(offset))
-				}
-			}
-		}
-	}
 
 	words := []uint16{opword}
 	words = append(words, srcExt...)
@@ -99,24 +105,15 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand, pc uint32) (
 	return words, nil
 }
 
-// canBeMoveq checks if the instruction can be encoded as MOVEQ.
+// canBeMoveq checks if a MOVE instruction can be encoded as MOVEQ.
 // MOVEQ encodes an immediate signed 8-bit constant (-128..127) into a data register.
 func (asm *assembler) canBeMoveq(mn Mnemonic, src Operand, dst Operand) bool {
-	name := strings.ToLower(mn.Value)
-	switch name {
-	case "moveq":
-		// MOVEQ is inherently long; size checks are handled by the caller.
-	case "move":
-		// Generic MOVE only optimises to MOVEQ for long (or unsuffixed,
-		// which is treated as long here). MOVE.W/MOVE.B must stay ordinary
-		// MOVE instructions.
-		if mn.Size != cpu.SizeLong && mn.Size != cpu.SizeInvalid {
-			return false
-		}
-	default:
+	if !strings.EqualFold(mn.Value, "move") {
 		return false
 	}
-
+	if mn.Size != cpu.SizeLong && mn.Size != cpu.SizeInvalid {
+		return false
+	}
 	if dst.Mode == cpu.ModeData && src.IsImmediate() {
 		val, err := asm.parseConstant(src.Raw)
 		if err != nil {

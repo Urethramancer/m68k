@@ -9,6 +9,9 @@ import (
 
 // assembleBcd handles ABCD, SBCD, and NBCD instructions.
 func (asm *assembler) assembleBcd(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if mn.Size != cpu.SizeInvalid && mn.Size != cpu.SizeByte {
+		return nil, fmt.Errorf("%s only supports byte size (.b)", strings.ToUpper(mn.Value))
+	}
 	switch strings.ToLower(mn.Value) {
 	case "abcd":
 		return asm.assembleAbcdSbcd(true, operands)
@@ -66,6 +69,9 @@ func (asm *assembler) assembleNbcd(operands []Operand) ([]uint16, error) {
 	}
 
 	dst := operands[0]
+	if !isDataAlterableEA(dst) {
+		return nil, fmt.Errorf("NBCD destination must be data alterable: %s", dst.Raw)
+	}
 	opword := uint16(cpu.OPNBCD)
 
 	eaBits, eaExt, err := asm.encodeEA(dst, cpu.SizeByte)

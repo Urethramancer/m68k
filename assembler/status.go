@@ -9,15 +9,11 @@ import (
 
 // assembleStatus handles instructions involving SR, CCR, and USP.
 func (asm *assembler) assembleStatus(mn Mnemonic, operands []Operand) ([]uint16, error) {
-	if len(operands) == 0 {
-		return nil, fmt.Errorf("%s requires at least one operand", strings.ToUpper(mn.Value))
+	if len(operands) != 2 {
+		return nil, fmt.Errorf("%s requires 2 operands", strings.ToUpper(mn.Value))
 	}
 
-	op1 := operands[0]
-	var op2 Operand
-	if len(operands) > 1 {
-		op2 = operands[1]
-	}
+	op1, op2 := operands[0], operands[1]
 
 	switch strings.ToLower(mn.Value) {
 
@@ -55,23 +51,32 @@ func (asm *assembler) assembleStatus(mn Mnemonic, operands []Operand) ([]uint16,
 	// ANDI to SR/CCR
 	case "andi":
 		if strings.EqualFold(op2.Raw, "sr") {
-			return assembleLogicImmediateToSr(cpu.OPANDItoSR, op1, "ANDI")
+			return asm.assembleLogicImmediateToSr(cpu.OPANDItoSR, op1, "ANDI", false)
 		}
-		return assembleLogicImmediateToSr(cpu.OPANDItoCCR, op1, "ANDI")
+		if strings.EqualFold(op2.Raw, "ccr") {
+			return asm.assembleLogicImmediateToSr(cpu.OPANDItoCCR, op1, "ANDI", true)
+		}
+		return nil, fmt.Errorf("ANDI status register destination must be SR or CCR")
 
 	// ORI to SR/CCR
 	case "ori":
 		if strings.EqualFold(op2.Raw, "sr") {
-			return assembleLogicImmediateToSr(cpu.OPORItoSR, op1, "ORI")
+			return asm.assembleLogicImmediateToSr(cpu.OPORItoSR, op1, "ORI", false)
 		}
-		return assembleLogicImmediateToSr(cpu.OPORItoCCR, op1, "ORI")
+		if strings.EqualFold(op2.Raw, "ccr") {
+			return asm.assembleLogicImmediateToSr(cpu.OPORItoCCR, op1, "ORI", true)
+		}
+		return nil, fmt.Errorf("ORI status register destination must be SR or CCR")
 
 	// EORI to SR/CCR
 	case "eori":
 		if strings.EqualFold(op2.Raw, "sr") {
-			return assembleLogicImmediateToSr(cpu.OPEORItoSR, op1, "EORI")
+			return asm.assembleLogicImmediateToSr(cpu.OPEORItoSR, op1, "EORI", false)
 		}
-		return assembleLogicImmediateToSr(cpu.OPEORItoCCR, op1, "EORI")
+		if strings.EqualFold(op2.Raw, "ccr") {
+			return asm.assembleLogicImmediateToSr(cpu.OPEORItoCCR, op1, "EORI", true)
+		}
+		return nil, fmt.Errorf("EORI status register destination must be SR or CCR")
 	}
 
 	return nil, fmt.Errorf("unknown status register instruction: %s", mn.Value)
@@ -144,15 +149,22 @@ func assembleMoveFromUsp(dst Operand) ([]uint16, error) {
 // ANDI/ORI/EORI to SR or CCR
 // These instructions operate only with an immediate source operand.
 // e.g.  ANDI #$2700,SR  or  EORI #$FF,CCR
-func assembleLogicImmediateToSr(baseOpcode uint16, src Operand, opname string) ([]uint16, error) {
+func (asm *assembler) assembleLogicImmediateToSr(baseOpcode uint16, src Operand, opname string, isCCR bool) ([]uint16, error) {
 	if !src.IsImmediate() {
 		return nil, fmt.Errorf("%s requires an immediate source operand", opname)
 	}
-
-	if len(src.ExtensionWords) == 0 {
-		return nil, fmt.Errorf("%s missing immediate data", opname)
+	val, err := asm.parseConstant(src.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s invalid immediate '%s': %w", opname, src.Raw, err)
 	}
-
-	// Build final word sequence: [opcode][immediate extension(s)]
-	return append([]uint16{baseOpcode}, src.ExtensionWords...), nil
+	if isCCR {
+		if val < -128 || val > 0xFF {
+			return nil, fmt.Errorf("%s to CCR immediate out of 8-bit range: %d", opname, val)
+		}
+		return []uint16{baseOpcode, uint16(val & 0xFF)}, nil
+	}
+	if val < -32768 || val > 0xFFFF {
+		return nil, fmt.Errorf("%s to SR immediate out of 16-bit range: %d", opname, val)
+	}
+	return []uint16{baseOpcode, uint16(val)}, nil
 }

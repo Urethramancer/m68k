@@ -143,3 +143,55 @@ func TestDecodeCriticalISAFixes(t *testing.T) {
 		})
 	}
 }
+
+func TestDisassembleControlFlowAndSafety(t *testing.T) {
+	// Unsigned static bit number >= 0x80 must format as positive (#128), not #-128.
+	mn, ops, used := Decode(0x0800, 0, []byte{0x00, 0x80})
+	if mn != "btst" || ops != "#128,d0" || used != 2 {
+		t.Fatalf("btst #128,d0: got (%q, %q, %d)", mn, ops, used)
+	}
+
+	// Negative pc must not panic.
+	if _, _, _ = Decode(0x4E71, -1, nil); false {
+	}
+	if s, u := DecodeEA(0x3C, -1, nil, 1); s != "?" || u != 0 {
+		t.Fatalf("DecodeEA negative pc: got (%q, %d)", s, u)
+	}
+
+	// Non-zero upper byte in ori.b #0,d0 (0x0000 0xFF00 x2) must NOT collapse to ds.l.
+	out, err := Disassemble([]byte{0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00})
+	if err != nil {
+		t.Fatalf("Disassemble failed: %v", err)
+	}
+	if len(out) == 0 {
+		t.Fatalf("unexpected empty output")
+	}
+	for _, bad := range []string{"ds.l", "ds.w", "ds.b"} {
+		if containsString(out, bad) {
+			t.Fatalf("non-zero 0x0000 0xFF00 wrongly collapsed to %s:\n%s", bad, out)
+		}
+	}
+
+	// Backward PC-relative reference must emit its label definition.
+	// 0x0000: nop (4E71), 0x0002: lea (-4,pc),a0 (41FA FFFC), 0x0006: rts (4E75)
+	out, err = Disassemble([]byte{0x4E, 0x71, 0x41, 0xFA, 0xFF, 0xFC, 0x4E, 0x75})
+	if err != nil {
+		t.Fatalf("Disassemble backward PC-rel failed: %v", err)
+	}
+	if !containsString(out, "loc_0000:") || !containsString(out, "lea      loc_0000,a0") {
+		t.Fatalf("expected backward PC-rel label loc_0000:\n%s", out)
+	}
+}
+
+func containsString(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexString(s, sub) >= 0)
+}
+
+func indexString(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

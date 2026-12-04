@@ -48,6 +48,9 @@ func (asm *assembler) assembleCmp(mn Mnemonic, src, dst Operand) ([]uint16, erro
 	if dst.Mode != cpu.ModeData {
 		return nil, fmt.Errorf("CMP destination must be a data register")
 	}
+	if mn.Size == cpu.SizeByte && src.Mode == cpu.ModeAddr {
+		return nil, fmt.Errorf("CMP.B with address register source is illegal")
+	}
 
 	opword := uint16(cpu.OPCMP)
 	opword, err := setOpwordSize(opword, mn.Size, SizeBits)
@@ -94,6 +97,9 @@ func (asm *assembler) assembleCmpi(mn Mnemonic, src, dst Operand) ([]uint16, err
 	if !src.IsImmediate() {
 		return nil, fmt.Errorf("CMPI source must be immediate")
 	}
+	if !isDataAlterableEA(dst) {
+		return nil, fmt.Errorf("CMPI destination must be data alterable: %s", dst.Raw)
+	}
 
 	opword := uint16(cpu.OPCMPI)
 	opword, err := setOpwordSize(opword, mn.Size, SizeBitsSingleOp)
@@ -127,8 +133,8 @@ func (asm *assembler) assembleTst(mn Mnemonic, operands []Operand) ([]uint16, er
 	}
 	op := operands[0]
 
-	if op.Mode == cpu.ModeAddr {
-		return nil, fmt.Errorf("TST cannot test an address register directly")
+	if !isDataAlterableEA(op) {
+		return nil, fmt.Errorf("TST operand must be data alterable: %s", op.Raw)
 	}
 
 	opword := uint16(cpu.OPTST)
@@ -155,6 +161,9 @@ func (asm *assembler) assembleChk(operands []Operand) ([]uint16, error) {
 
 	if dst.Mode != cpu.ModeData {
 		return nil, fmt.Errorf("CHK destination must be a data register")
+	}
+	if src.Mode == cpu.ModeAddr {
+		return nil, fmt.Errorf("CHK source cannot be an address register")
 	}
 
 	opword := uint16(cpu.OPCHK)

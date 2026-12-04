@@ -31,10 +31,14 @@ func (asm *assembler) assembleStop(operands []Operand) ([]uint16, error) {
 	if !src.IsImmediate() {
 		return nil, fmt.Errorf("STOP operand must be immediate")
 	}
-	if len(src.ExtensionWords) == 0 {
-		return nil, fmt.Errorf("missing 16-bit immediate for STOP")
+	val, err := asm.parseConstant(src.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid STOP immediate '%s': %w", src.Raw, err)
 	}
-	return []uint16{cpu.OPSTOP, src.ExtensionWords[0]}, nil
+	if val < -32768 || val > 0xFFFF {
+		return nil, fmt.Errorf("STOP immediate out of 16-bit range: %d", val)
+	}
+	return []uint16{cpu.OPSTOP, uint16(val)}, nil
 }
 
 // RESET / NOP / ILLEGAL
@@ -90,16 +94,25 @@ func (asm *assembler) assembleMiscOneOp(mn Mnemonic, operands []Operand) ([]uint
 
 	switch strings.ToLower(mn.Value) {
 	case "clr":
+		if !isDataAlterableEA(dst) {
+			return nil, fmt.Errorf("CLR destination must be data alterable: %s", dst.Raw)
+		}
 		opword, err = setOpwordSize(cpu.OPCLR, mn.Size, SizeBitsSingleOp)
 	case "neg":
+		if !isDataAlterableEA(dst) {
+			return nil, fmt.Errorf("NEG destination must be data alterable: %s", dst.Raw)
+		}
 		opword, err = setOpwordSize(cpu.OPNEG, mn.Size, SizeBitsSingleOp)
 	case "negx":
+		if !isDataAlterableEA(dst) {
+			return nil, fmt.Errorf("NEGX destination must be data alterable: %s", dst.Raw)
+		}
 		opword, err = setOpwordSize(cpu.OPNEGX, mn.Size, SizeBitsSingleOp)
 	case "swap":
 		if dst.Mode != cpu.ModeData {
 			return nil, fmt.Errorf("SWAP requires a data register")
 		}
-		opword = cpu.OPSWAP | dst.Register
+		return []uint16{cpu.OPSWAP | dst.Register}, nil
 	case "ext":
 		if dst.Mode != cpu.ModeData {
 			return nil, fmt.Errorf("EXT requires a data register")
@@ -113,8 +126,11 @@ func (asm *assembler) assembleMiscOneOp(mn Mnemonic, operands []Operand) ([]uint
 		default:
 			return nil, fmt.Errorf("EXT only supports .w and .l sizes")
 		}
-		opword |= dst.Register
+		return []uint16{opword | dst.Register}, nil
 	case "tas":
+		if !isDataAlterableEA(dst) {
+			return nil, fmt.Errorf("TAS destination must be data alterable: %s", dst.Raw)
+		}
 		opword = cpu.OPTAS
 	default:
 		return nil, fmt.Errorf("unsupported misc one-op instruction: %s", mn.Value)

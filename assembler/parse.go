@@ -35,14 +35,14 @@ var (
 	reAddressIndirect    = regexp.MustCompile(`(?i)^\(a([0-7])\)$`)
 	reAddressPostInc     = regexp.MustCompile(`(?i)^\(a([0-7])\)\+$`)
 	reAddressPreDec      = regexp.MustCompile(`(?i)^-\(a([0-7])\)$`)
-	reAddressDisp        = regexp.MustCompile(`(?i)^([a-fA-F0-9\$\-%]+)\(a([0-7])\)$`)
-	reAbsoluteParenShort = regexp.MustCompile(`(?i)^\(([a-fA-F0-9\$\-%]+)\)\.w$`)
-	reAbsoluteParenLong  = regexp.MustCompile(`(?i)^\(([a-fA-F0-9\$\-%]+)\)\.l$`)
+	reAddressDisp        = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]+)\(a([0-7])\)$`)
+	reAbsoluteParenShort = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+)\)\.w$`)
+	reAbsoluteParenLong  = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+)\)\.l$`)
 	reAbsoluteDollarSize = regexp.MustCompile(`(?i)^\$([a-fA-F0-9]+)\.(w|l)$`)
-	reAddressIndex       = regexp.MustCompile(`(?i)^([a-fA-F0-9\$\-%]*)\(a([0-7]),(d|a)([0-7])\.(w|l)\)$`)
-	rePCRelDispParen     = regexp.MustCompile(`(?i)^\(([a-fA-F0-9\$\-%]+),\s*pc\)$`)
+	reAddressIndex       = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]*)\(a([0-7]),\s*(d|a)([0-7])\.(w|l)\)$`)
+	rePCRelDispParen     = regexp.MustCompile(`(?i)^\(([a-zA-Z0-9_\$\-%]+),\s*pc\)$`)
 	rePCRelDisp          = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]+)\(pc\)$`)
-	rePCRelIndex         = regexp.MustCompile(`(?i)^([a-fA-F0-9\$\-%]*)\(pc,(d|a)([0-7])\.(w|l)\)$`)
+	rePCRelIndex         = regexp.MustCompile(`(?i)^([a-zA-Z0-9_\$\-%]*)\(pc,\s*(d|a)([0-7])\.(w|l)\)$`)
 	reAbsoluteSimple     = regexp.MustCompile(`(?i)^\$[a-fA-F0-9]+$`)
 	reLabel              = regexp.MustCompile(`(?i)^[a-z_][a-z0-9_]*$`)
 )
@@ -50,10 +50,18 @@ var (
 // ParseMnemonic splits an instruction like "MOVE.W" → ("move", SizeWord).
 func ParseMnemonic(s string) (Mnemonic, error) {
 	parts := strings.Split(strings.ToLower(s), ".")
+	if len(parts) > 2 {
+		return Mnemonic{}, fmt.Errorf("invalid mnemonic format: %s", s)
+	}
 	mn := Mnemonic{Value: parts[0], Size: cpu.SizeInvalid}
-	if len(parts) > 1 {
+	if len(parts) == 2 {
 		switch parts[1] {
-		case "b", "s":
+		case "b":
+			mn.Size = cpu.SizeByte
+		case "s":
+			if !isBranchMnemonic(mn.Value) {
+				return mn, fmt.Errorf("size suffix .s is only valid for branch instructions: %s", s)
+			}
 			mn.Size = cpu.SizeByte
 		case "w":
 			mn.Size = cpu.SizeWord
@@ -191,6 +199,9 @@ func (asm *assembler) tryParseRegisterModes(s string) (Operand, bool, error) {
 		if err != nil {
 			return op, false, err
 		}
+		if disp < -32768 || disp > 32767 {
+			return op, true, fmt.Errorf("address displacement out of 16-bit range: %d", disp)
+		}
 		reg, _ := strconv.Atoi(m[2])
 		op.Mode = cpu.ModeAddrDisp
 		op.Register = uint16(reg)
@@ -288,7 +299,6 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 	return Operand{}, false, nil
 }
 
-// tryParseImmediateMode handles #<data>.
 // tryParseImmediateMode handles #<data>.
 func (asm *assembler) tryParseImmediateMode(s string) (Operand, bool, error) {
 	if !strings.HasPrefix(s, "#") {
@@ -458,6 +468,15 @@ func (asm *assembler) parseConstant(s string) (int64, error) {
 		}
 	}
 
+	// Handle leading sign before base prefix (e.g. -$10, -0x10, -%1010).
+	neg := false
+	if strings.HasPrefix(s, "-") {
+		neg = true
+		s = s[1:]
+	} else if strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+
 	base := 10
 	switch {
 	case strings.HasPrefix(s, "$"):
@@ -471,6 +490,9 @@ func (asm *assembler) parseConstant(s string) (int64, error) {
 		base = 2
 	}
 
+	if neg {
+		s = "-" + s
+	}
 	val, err := strconv.ParseInt(s, base, 64)
 	if err != nil {
 		return 0, fmt.Errorf("invalid number format: %s", s)

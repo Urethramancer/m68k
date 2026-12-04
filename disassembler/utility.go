@@ -81,6 +81,9 @@ func formatRegRange(prefix string, regs []int) []string {
 
 // DecodeEA decodes the effective address field.
 func DecodeEA(ea uint16, pc int, code []byte, size uint16) (string, int) {
+	if pc < 0 {
+		return "?", 0
+	}
 	mode := (ea >> 3) & 7
 	reg := ea & 7
 
@@ -193,6 +196,9 @@ func readImmediateBySize(code []byte, pc int, size uint16) (string, int) {
 // operand string, and the number of extension bytes consumed. The code slice
 // should contain any bytes following the opcode word.
 func Decode(op uint16, pc int, code []byte) (string, string, int) {
+	if pc < 0 {
+		return "dc.w", fmt.Sprintf("0x%04x", op), 0
+	}
 	return decode(op, pc, code)
 }
 
@@ -304,6 +310,41 @@ func normalizeMovepForAssembly(s string) string {
 // addressing mode 7/2. Captures the signed decimal displacement.
 var rePCRelDisp = regexp.MustCompile(`\((-?\d+),pc\)`)
 
+// parsePCRelDisp extracts the signed displacement from a "(disp,pc)" operand.
+func parsePCRelDisp(operands string) (int64, bool) {
+	sub := rePCRelDisp.FindStringSubmatch(operands)
+	if len(sub) < 2 {
+		return 0, false
+	}
+	var disp int64
+	if n, err := fmt.Sscanf(sub[1], "%d", &disp); n != 1 || err != nil {
+		return 0, false
+	}
+	return disp, true
+}
+
+// registerPCRelativeTargets records any (disp,pc) targets into labels during Stage 2
+// so backward and self PC-relative references always have labels emitted in Stage 3.
+func registerPCRelativeTargets(operands string, instrAddr uint32, labels map[uint32]LabelType) {
+	for _, sub := range rePCRelDisp.FindAllStringSubmatch(operands, -1) {
+		if len(sub) < 2 {
+			continue
+		}
+		var disp int64
+		if n, err := fmt.Sscanf(sub[1], "%d", &disp); n != 1 || err != nil {
+			continue
+		}
+		targetInt := int64(instrAddr) + 2 + disp
+		if targetInt < 0 {
+			continue
+		}
+		target := uint32(targetInt)
+		if _, exists := labels[target]; !exists {
+			labels[target] = JumpTarget
+		}
+	}
+}
+
 // resolvePCRelativeOperands replaces (disp,pc) operand forms with bare label
 // references. For each match the absolute target is computed as
 // instruction_address + 2 + disp, a label is registered if needed, and the
@@ -316,8 +357,14 @@ func resolvePCRelativeOperands(operands string, instrAddr uint32, labels map[uin
 			return m
 		}
 		var disp int64
-		fmt.Sscanf(sub[1], "%d", &disp)
-		target := uint32(int64(instrAddr) + 2 + disp)
+		if n, err := fmt.Sscanf(sub[1], "%d", &disp); n != 1 || err != nil {
+			return m
+		}
+		targetInt := int64(instrAddr) + 2 + disp
+		if targetInt < 0 {
+			return m
+		}
+		target := uint32(targetInt)
 		lt, exists := labels[target]
 		if !exists {
 			lt = JumpTarget

@@ -98,7 +98,10 @@ func (asm *assembler) calculateDcSize(directive, values string) (uint32, error) 
 	elementSize := getElementSize(directive)
 	var size uint32
 
-	tokens := splitDcValues(values)
+	tokens, err := splitDcValues(values)
+	if err != nil {
+		return 0, err
+	}
 	for _, tok := range tokens {
 		if tok.Quoted {
 			size += uint32(len(tok.Value))
@@ -119,14 +122,15 @@ func (asm *assembler) calculateDcSize(directive, values string) (uint32, error) 
 	return size, nil
 }
 
-// directives.go
-
 // assembleDc generates machine data for DC.B/DC.W/DC.L.
 func (asm *assembler) assembleDc(directive, values string) ([]byte, error) {
 	elementSize := int(getElementSize(directive))
 	var bytesBuf []byte
 
-	tokens := splitDcValues(values)
+	tokens, err := splitDcValues(values)
+	if err != nil {
+		return nil, err
+	}
 	for _, tok := range tokens {
 		if tok.Quoted {
 			// Append string bytes in natural order
@@ -167,7 +171,7 @@ type dcToken struct {
 	Quoted bool
 }
 
-func splitDcValues(s string) []dcToken {
+func splitDcValues(s string) ([]dcToken, error) {
 	var tokens []dcToken
 	inQuote := false
 	var quoteChar rune
@@ -198,10 +202,13 @@ func splitDcValues(s string) []dcToken {
 			cur.WriteRune(c)
 		}
 	}
-	if val := strings.TrimSpace(cur.String()); val != "" && !inQuote {
+	if inQuote {
+		return nil, fmt.Errorf("unterminated string literal in dc directive")
+	}
+	if val := strings.TrimSpace(cur.String()); val != "" {
 		tokens = append(tokens, dcToken{Value: val})
 	}
-	return tokens
+	return tokens, nil
 }
 
 // getElementSize returns element size in bytes for data-storage directives.

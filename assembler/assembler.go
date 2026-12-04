@@ -350,9 +350,7 @@ func isBranchMnemonic(val string) bool {
 func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 	var nodes []*Node
 	for i, line := range lines {
-		if commentIndex := strings.IndexRune(line, ';'); commentIndex != -1 {
-			line = line[:commentIndex]
-		}
+		line = stripComment(line)
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "*") {
 			continue
@@ -432,12 +430,60 @@ func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 	return nodes, nil
 }
 
+// stripComment removes any ';' comment outside single- or double-quoted literals.
+func stripComment(line string) string {
+	var quote rune
+	escaped := false
+	for i, r := range line {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			continue
+		}
+		if r == ';' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
 func splitOperands(s string) []string {
 	var result []string
 	parenLevel := 0
+	var quote rune
+	escaped := false
 	last := 0
 	for i, r := range s {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
 		switch r {
+		case '\'', '"':
+			quote = r
 		case '(':
 			parenLevel++
 		case ')':

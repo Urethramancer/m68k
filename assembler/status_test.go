@@ -24,7 +24,7 @@ func TestMoveToFromSrCcrUsp(t *testing.T) {
 
 	// ANDI #$2700, SR
 	src := Operand{Raw: "#$2700", Mode: cpu.ModeOther, Register: cpu.RegImmediate, ExtensionWords: []uint16{0x2700}}
-	_, err = assembleLogicImmediateToSr(cpu.OPANDItoSR, src, "ANDI")
+	_, err = asm.assembleLogicImmediateToSr(cpu.OPANDItoSR, src, "ANDI", false)
 	if err != nil {
 		t.Fatalf("ANDI to SR failed: %v", err)
 	}

@@ -70,27 +70,33 @@ func condName(cond uint16) string {
 	return "??"
 }
 
-// parseBranchOffset is more robust than naive fmt.Sscanf.
-func parseBranchOffset(tok string) int32 {
+// parseBranchOffsetOK parses a branch displacement token and reports whether it succeeded.
+func parseBranchOffsetOK(tok string) (int32, bool) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
-		return 0
+		return 0, false
 	}
 	// DBcc operands have the form "Dn,disp" — extract the displacement.
 	if comma := strings.IndexByte(tok, ','); comma >= 0 {
 		tok = strings.TrimSpace(tok[comma+1:])
 	}
-	if strings.HasPrefix(tok, "loc_") || strings.HasPrefix(tok, "sub_") {
-		return 0
+	if tok == "" || tok == "?" || strings.HasPrefix(tok, "loc_") || strings.HasPrefix(tok, "sub_") {
+		return 0, false
 	}
 	if tok[0] == '+' {
 		tok = tok[1:]
 	}
 	i, err := strconv.ParseInt(tok, 0, 64)
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return int32(i)
+	return int32(i), true
+}
+
+// parseBranchOffset returns the parsed branch displacement, or 0 on parse failure.
+func parseBranchOffset(tok string) int32 {
+	v, _ := parseBranchOffsetOK(tok)
+	return v
 }
 
 // decodeJmpJsr decodes the JMP and JSR instructions.

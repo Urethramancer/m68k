@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/Urethramancer/m68k/cpu"
@@ -72,12 +73,9 @@ func Disassemble(code []byte) (string, error) {
 			break
 		}
 
-		// Heuristic: if this address points into a long printable ASCII run, it's
-		// likely data. Skip marking it as code so the renderer will emit it as
-		// data instead of decoding instructions out of text. Tighten the heuristic
-		// to reduce false positives and avoid expensive long scans: require a
-		// longer printable run and ensure no decoded instruction starts inside
-		// the candidate run.
+		// Heuristic: if a long printable ASCII run starts right at addr, treat it as
+		// data so text isn't decoded as instructions. Breaking on the first non-printable
+		// byte ensures valid code preceding a string is never discarded.
 		if int(addr) < len(code) {
 			printables := 0
 			maxScan := int(addr) + 32
@@ -89,17 +87,10 @@ func Disassemble(code []byte) (string, error) {
 				if b >= 32 && b <= 126 {
 					printables++
 				} else {
-					if printables >= 12 {
-						break
-					}
-					printables = 0
+					break
 				}
 			}
-			// Require at least 12 contiguous printable bytes to consider as data.
 			if printables >= 12 {
-				// Conservative: if we see a long printable run, prefer data even if
-				// a decoded instruction start exists inside the window. This avoids
-				// decoding ASCII as instructions which breaks round-trip fidelity.
 				continue
 			}
 		}
@@ -115,21 +106,31 @@ func Disassemble(code []byte) (string, error) {
 			q.push(addr + inst.Size)
 		}
 
-		isSubroutineCall := inst.Mnemonic == "jsr" || inst.Mnemonic == "bsr"
-		if isBranchMnemonic(inst.Mnemonic) || isSubroutineCall {
+		// Register any PC-relative operand targets now so backward/self references
+		// always have labels defined before Stage 3 emits them.
+		registerPCRelativeTargets(inst.Operands, inst.Address, labelTargets)
+
+		isSubroutineCall := inst.Mnemonic == "jsr" || strings.HasPrefix(inst.Mnemonic, "bsr")
+		isJump := inst.Mnemonic == "jmp"
+		if isBranchMnemonic(inst.Mnemonic) || isSubroutineCall || isJump {
 			offsetPC := inst.Address + 2
 			var target int64 = -1
 
 			if isBranchMnemonic(inst.Mnemonic) {
-				offset := parseBranchOffset(inst.Operands)
-				target = int64(offsetPC) + int64(offset)
-			} else if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
-				target = int64(addr)
+				if offset, ok := parseBranchOffsetOK(inst.Operands); ok {
+					target = int64(offsetPC) + int64(offset)
+				}
+			} else if absAddr := parseAbsoluteAddress(inst.Operands); absAddr >= 0 {
+				target = int64(absAddr)
+			} else if pcDisp, ok := parsePCRelDisp(inst.Operands); ok {
+				target = int64(offsetPC) + pcDisp
 			}
 
 			if target >= 0 {
 				targetAddr := uint32(target)
-				q.push(targetAddr)
+				if targetAddr%2 == 0 {
+					q.push(targetAddr)
+				}
 				if isSubroutineCall {
 					labelTargets[targetAddr] = SubroutineEntry
 				} else if _, exists := labelTargets[targetAddr]; !exists {
@@ -209,9 +210,13 @@ func Disassemble(code []byte) (string, error) {
 		if inst.Mnemonic == "ori.b" && inst.Operands == "#0,d0" && inst.Size == 4 {
 			count := uint32(0)
 			scanPC := pc
-			for scanPC < totalLen {
+			for scanPC+4 <= totalLen {
 				si, ok := instructions[scanPC]
 				if !ok || !si.IsCode || si.Mnemonic != "ori.b" || si.Operands != "#0,d0" || si.Size != 4 {
+					break
+				}
+				// Verify all 4 bytes are genuinely zero (don't collapse 0x0000 0xFF00).
+				if code[scanPC] != 0 || code[scanPC+1] != 0 || code[scanPC+2] != 0 || code[scanPC+3] != 0 {
 					break
 				}
 				// Stop at label boundaries so labels remain addressable.
@@ -233,15 +238,16 @@ func Disassemble(code []byte) (string, error) {
 
 		// Get the instruction and print it.
 		finalOperands := inst.Operands
-		if isBranchMnemonic(inst.Mnemonic) || inst.Mnemonic == "jsr" {
+		if isBranchMnemonic(inst.Mnemonic) || inst.Mnemonic == "jsr" || inst.Mnemonic == "jmp" {
 			offsetPC := inst.Address + 2
 			var target int64 = -1
 			isDbcc := strings.HasPrefix(inst.Mnemonic, "db")
 			if isBranchMnemonic(inst.Mnemonic) {
-				offset := parseBranchOffset(inst.Operands)
-				target = int64(offsetPC) + int64(offset)
-			} else if addr := parseAbsoluteAddress(inst.Operands); addr >= 0 {
-				target = int64(addr)
+				if offset, ok := parseBranchOffsetOK(inst.Operands); ok {
+					target = int64(offsetPC) + int64(offset)
+				}
+			} else if absAddr := parseAbsoluteAddress(inst.Operands); absAddr >= 0 {
+				target = int64(absAddr)
 			}
 			if target >= 0 {
 				labelType := JumpTarget
@@ -300,16 +306,19 @@ func Disassemble(code []byte) (string, error) {
 		pc += inst.Size
 	}
 
-	// Emit any label targets that lie at or beyond the rendered range as
-	// trailing label declarations so forward references do not fail during
-	// re-assembly. This is conservative and does not change earlier offsets.
-	for addr, lt := range labelTargets {
+	// Emit any label targets that lie at or beyond the rendered range in sorted order.
+	var trailing []uint32
+	for addr := range labelTargets {
 		if addr >= totalLen {
-			ln := labelName(addr, lt)
-			if !printedLabels[ln] {
-				fmt.Fprintf(&out, "%s:\n", ln)
-				printedLabels[ln] = true
-			}
+			trailing = append(trailing, addr)
+		}
+	}
+	sort.Slice(trailing, func(i, j int) bool { return trailing[i] < trailing[j] })
+	for _, addr := range trailing {
+		ln := labelName(addr, labelTargets[addr])
+		if !printedLabels[ln] {
+			fmt.Fprintf(&out, "%s:\n", ln)
+			printedLabels[ln] = true
 		}
 	}
 
@@ -328,7 +337,7 @@ func DisassembleFile(path string) (string, error) {
 
 // isTerminal checks if an instruction unconditionally stops linear execution.
 func isTerminal(mn string) bool {
-	return mn == "rts" || mn == "rte" || mn == "rtr" || mn == "jmp" || mn == "bra"
+	return mn == "rts" || mn == "rte" || mn == "rtr" || mn == "jmp" || strings.HasPrefix(mn, "bra")
 }
 
 // decode returns mnemonic, operand string, and number of extra bytes consumed.

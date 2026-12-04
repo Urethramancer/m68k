@@ -71,6 +71,9 @@ func (asm *assembler) assembleShiftRotate(mn Mnemonic, operands []Operand) ([]ui
 		}
 		opword |= shiftRotateMemType[mnLower] | 0x00C0
 		dst := operands[0]
+		if !isMemoryAlterableEA(dst) {
+			return nil, fmt.Errorf("%s memory form requires a memory alterable operand: %s", mn.Value, dst.Raw)
+		}
 
 		eaBits, ext, err := asm.encodeEA(dst, cpu.SizeWord)
 		if err != nil {
@@ -128,6 +131,13 @@ func (asm *assembler) assembleBitManipulation(mn Mnemonic, operands []Operand) (
 
 	src, dst := operands[0], operands[1]
 	mnLower := strings.ToLower(mn.Value)
+	if mnLower == "btst" {
+		if dst.Mode == cpu.ModeAddr || dst.IsImmediate() {
+			return nil, fmt.Errorf("BTST destination cannot be An or immediate: %s", dst.Raw)
+		}
+	} else if !isDataAlterableEA(dst) {
+		return nil, fmt.Errorf("%s destination must be data alterable: %s", strings.ToUpper(mnLower), dst.Raw)
+	}
 
 	// Determine effective size for EA encoding and bit number modulo.
 	// Data registers operate on longs (32 bits), memory on bytes (8 bits).

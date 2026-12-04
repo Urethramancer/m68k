@@ -29,6 +29,9 @@ func (asm *assembler) assembleLea(operands []Operand) ([]uint16, error) {
 	if dst.Mode != cpu.ModeAddr {
 		return nil, fmt.Errorf("destination of LEA must be an address register")
 	}
+	if !isControlEA(src) {
+		return nil, fmt.Errorf("LEA source must be a control addressing mode: %s", src.Raw)
+	}
 
 	opword := uint16(cpu.OPLEA)
 	opword |= (dst.Register << 9)
@@ -47,6 +50,9 @@ func (asm *assembler) assemblePea(operands []Operand) ([]uint16, error) {
 		return nil, fmt.Errorf("PEA requires 1 operand")
 	}
 	src := operands[0]
+	if !isControlEA(src) {
+		return nil, fmt.Errorf("PEA operand must be a control addressing mode: %s", src.Raw)
+	}
 	opword := uint16(cpu.OPPEA)
 
 	eaBits, eaExt, err := asm.encodeEA(src, cpu.SizeLong)

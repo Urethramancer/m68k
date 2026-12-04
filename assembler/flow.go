@@ -136,6 +136,9 @@ func (asm *assembler) assembleScc(mn Mnemonic, operands []Operand) ([]uint16, er
 	if len(operands) != 1 {
 		return nil, fmt.Errorf("scc requires 1 operand")
 	}
+	if mn.Size != cpu.SizeInvalid && mn.Size != cpu.SizeByte {
+		return nil, fmt.Errorf("%s only supports byte size (.b)", mn.Value)
+	}
 	dst := operands[0]
 
 	condStr := strings.ToLower(strings.TrimPrefix(mn.Value, "s"))
@@ -144,15 +147,20 @@ func (asm *assembler) assembleScc(mn Mnemonic, operands []Operand) ([]uint16, er
 		return nil, fmt.Errorf("unknown condition code '%s' for scc", condStr)
 	}
 
-	if dst.Mode == cpu.ModeAddr {
-		return nil, fmt.Errorf("scc destination cannot be an address register")
+	if !isDataAlterableEA(dst) {
+		return nil, fmt.Errorf("scc destination must be data alterable: %s", dst.Raw)
+	}
+
+	eaBits, ext, err := asm.encodeEA(dst, cpu.SizeByte)
+	if err != nil {
+		return nil, err
 	}
 
 	opword := uint16(cpu.OPScc)
 	opword |= condCode << 8
-	opword |= (dst.Mode << 3) | dst.Register
+	opword |= eaBits
 
-	return append([]uint16{opword}, dst.ExtensionWords...), nil
+	return append([]uint16{opword}, ext...), nil
 }
 
 // DBcc (Decrement & Branch Conditional)

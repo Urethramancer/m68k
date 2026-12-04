@@ -15,6 +15,15 @@ func TestAssemblerErrors(t *testing.T) {
 		"org",                 // missing address operand
 		"ds.b -1",             // negative storage count
 		"add.w (a0),(a1)",     // memory-to-memory add
+		"and.w (a0),(a1)",     // memory-to-memory and
+		"moveq #200,d0",       // moveq out of range
+		"movea.l d0,d1",       // movea non-An dst
+		"move.w d0,#$10",      // move to immediate
+		"lea d0,a0",           // lea non-control EA
+		"move sr",             // missing second operand
+		"andi #$ff,usp",       // invalid status reg
+		"dc.b \"unterminated", // unterminated string
+		"move.s d0,d1",        // .s invalid on non-branch
 	}
 
 	for _, src := range tests {
@@ -66,6 +75,11 @@ func TestAssemblerCriticalEncodings(t *testing.T) {
 			name: "DBcc_SizeStable",
 			src:  "loop:\n\tnop\n\tdbra.b d0,loop\n\tnop",
 			want: []byte{0x4E, 0x71, 0x51, 0xC8, 0xFF, 0xFC, 0x4E, 0x71},
+		},
+		{
+			name: "NegHexAndQuoteHandling",
+			src:  "move.b #',',d0 ; comment\nmove.w #-$10,d1\ndc.b \"a;b\",0",
+			want: []byte{0x10, 0x3C, 0x00, 0x2C, 0x32, 0x3C, 0xFF, 0xF0, 'a', ';', 'b', 0x00},
 		},
 	}
 
