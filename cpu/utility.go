@@ -1,6 +1,61 @@
 package cpu
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"fmt"
+)
+
+func (c *CPU) checkBounds(addr uint32, size uint64) error {
+	if uint64(addr)+size > uint64(len(c.Mem)) {
+		return fmt.Errorf("memory access out of bounds at 0x%08X (size %d, mem %d)", addr, size, len(c.Mem))
+	}
+	return nil
+}
+
+func (c *CPU) readMemByte(addr uint32) (byte, error) {
+	if err := c.checkBounds(addr, 1); err != nil {
+		return 0, err
+	}
+	return c.Mem[addr], nil
+}
+
+func (c *CPU) writeMemByte(addr uint32, val byte) error {
+	if err := c.checkBounds(addr, 1); err != nil {
+		return err
+	}
+	c.Mem[addr] = val
+	return nil
+}
+
+func (c *CPU) readMemU16(addr uint32) (uint16, error) {
+	if err := c.checkBounds(addr, 2); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint16(c.Mem[addr:]), nil
+}
+
+func (c *CPU) writeMemU16(addr uint32, val uint16) error {
+	if err := c.checkBounds(addr, 2); err != nil {
+		return err
+	}
+	binary.BigEndian.PutUint16(c.Mem[addr:], val)
+	return nil
+}
+
+func (c *CPU) readMemU32(addr uint32) (uint32, error) {
+	if err := c.checkBounds(addr, 4); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(c.Mem[addr:]), nil
+}
+
+func (c *CPU) writeMemU32(addr uint32, val uint32) error {
+	if err := c.checkBounds(addr, 4); err != nil {
+		return err
+	}
+	binary.BigEndian.PutUint32(c.Mem[addr:], val)
+	return nil
+}
 
 // ReadU16 reads a big-endian 16-bit word from memory at the given address.
 func (c *CPU) ReadU16(addr uint32) uint16 {

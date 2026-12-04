@@ -69,7 +69,9 @@ func main() {
 			log.Fatalf("Assembly failed: %v", err)
 		}
 		startAddress = 0
-		v.LoadCode(startAddress, code)
+		if err := v.LoadCode(startAddress, code); err != nil {
+			log.Fatalf("Failed to load code: %v", err)
+		}
 
 	case ".bin", ".m68":
 		log.Printf("Loading binary %s...", filename)
@@ -78,7 +80,9 @@ func main() {
 			log.Fatalf("Couldn't read binary file: %v", err)
 		}
 		startAddress = uint32(*loadAddress)
-		v.LoadCode(startAddress, code)
+		if err := v.LoadCode(startAddress, code); err != nil {
+			log.Fatalf("Failed to load binary: %v", err)
+		}
 
 	default:
 		log.Fatalf("Unknown file extension: %s. Use .asm, .s, .bin, or .m68", ext)

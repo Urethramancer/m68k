@@ -34,11 +34,11 @@ func (c *CPU) Decode(opcode uint16) (*DecodedInstruction, error) {
 		return c.decodeAdd(opcode, inst)
 	case 0b0100: // Miscellaneous group
 		switch {
-		case opcode&0xFFC0 == OPTRAP: // TRAP
+		case opcode&0xFFF0 == OPTRAP: // TRAP (0x4E40-0x4E4F)
 			inst.Handler = (*CPU).opTRAP
 			inst.DstReg = opcode & 0xF // The vector number is in the lower 4 bits.
 			return inst, nil
-		case opcode == OPRTS: // RTS
+		case opcode == OPRTS: // RTS (0x4E75)
 			inst.Handler = (*CPU).opRTS
 			return inst, nil
 		}
@@ -77,6 +77,9 @@ func (c *CPU) decodeMove(opcode uint16, inst *DecodedInstruction) (*DecodedInstr
 
 // decodeMoveq handles the MOVEQ instruction.
 func (c *CPU) decodeMoveq(opcode uint16, inst *DecodedInstruction) (*DecodedInstruction, error) {
+	if (opcode & 0x0100) != 0 {
+		return nil, fmt.Errorf("invalid MOVEQ opcode: %04X", opcode)
+	}
 	inst.Handler = (*CPU).opMOVEQ
 	inst.Size = SizeLong // MOVEQ is always a long operation.
 	inst.DstReg = (opcode >> 9) & 0x7
@@ -86,11 +89,18 @@ func (c *CPU) decodeMoveq(opcode uint16, inst *DecodedInstruction) (*DecodedInst
 	return inst, nil
 }
 
-// decodeAdd handles the ADD and ADDX instructions.
+// decodeAdd handles the ADD instruction.
 func (c *CPU) decodeAdd(opcode uint16, inst *DecodedInstruction) (*DecodedInstruction, error) {
-	inst.Handler = (*CPU).opADD
 	inst.OpMode = (opcode >> 6) & 0b111 // Captures direction and size bits
 	sizeBits := (opcode >> 6) & 0b11
+	if sizeBits == 0b11 {
+		return nil, fmt.Errorf("unimplemented instruction ADDA: %04X", opcode)
+	}
+	// ADDX has bit 8 = 1 and bits 5-4 = 00.
+	if (opcode & 0x0130) == 0x0100 {
+		return nil, fmt.Errorf("unimplemented instruction ADDX: %04X", opcode)
+	}
+	inst.Handler = (*CPU).opADD
 	switch sizeBits {
 	case 0b00:
 		inst.Size = SizeByte
@@ -98,8 +108,6 @@ func (c *CPU) decodeAdd(opcode uint16, inst *DecodedInstruction) (*DecodedInstru
 		inst.Size = SizeWord
 	case 0b10:
 		inst.Size = SizeLong
-	default:
-		return nil, fmt.Errorf("invalid size bits in ADD opcode %04X", sizeBits)
 	}
 	inst.DstReg = (opcode >> 9) & 0x7 // This is the Dn register for the operation
 	inst.SrcMode = (opcode >> 3) & 0x7
@@ -109,21 +117,6 @@ func (c *CPU) decodeAdd(opcode uint16, inst *DecodedInstruction) (*DecodedInstru
 
 // decodeAddqSubq handles the ADDQ and SUBQ instructions.
 func (c *CPU) decodeAddqSubq(opcode uint16, inst *DecodedInstruction) (*DecodedInstruction, error) {
-	// Bit 8 determines ADDQ (0) or SUBQ (1)
-	if (opcode>>8)&1 == 0 {
-		inst.Handler = (*CPU).opADDQ
-	} else {
-		// inst.Handler = (*CPU).opSUBQ // Not yet implemented
-		return nil, fmt.Errorf("unimplemented instruction SUBQ: %04X", opcode)
-	}
-
-	// The immediate data (1-8) is in bits 11-9. A value of 0 represents 8.
-	data := (opcode >> 9) & 0x7
-	if data == 0 {
-		data = 8
-	}
-	inst.SrcReg = data // Pass data to handler via SrcReg
-
 	sizeBits := (opcode >> 6) & 0b11
 	switch sizeBits {
 	case 0b00:
@@ -133,8 +126,22 @@ func (c *CPU) decodeAddqSubq(opcode uint16, inst *DecodedInstruction) (*DecodedI
 	case 0b10:
 		inst.Size = SizeLong
 	default:
-		return nil, fmt.Errorf("invalid size bits for ADDQ/SUBQ: %04X", opcode)
+		return nil, fmt.Errorf("unimplemented instruction Scc/DBcc: %04X", opcode)
 	}
+
+	// Bit 8 determines ADDQ (0) or SUBQ (1)
+	if (opcode>>8)&1 == 0 {
+		inst.Handler = (*CPU).opADDQ
+	} else {
+		return nil, fmt.Errorf("unimplemented instruction SUBQ: %04X", opcode)
+	}
+
+	// The immediate data (1-8) is in bits 11-9. A value of 0 represents 8.
+	data := (opcode >> 9) & 0x7
+	if data == 0 {
+		data = 8
+	}
+	inst.SrcReg = data // Pass data to handler via SrcReg
 	inst.DstMode = (opcode >> 3) & 0x7
 	inst.DstReg = opcode & 0x7
 	return inst, nil

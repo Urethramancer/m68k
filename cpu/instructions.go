@@ -25,8 +25,8 @@ func (s Size) Bytes() int {
 		return 2
 	case SizeLong:
 		return 4
-	case SizeShort: // Used for branch displacement, which is a word.
-		return 2
+	case SizeShort: // Short branch displacement is 1 byte (embedded in opcode word).
+		return 1
 	}
 	return 0
 }
@@ -85,13 +85,13 @@ const (
 	// Shift and Rotate Instructions
 	OPShiftRotateBase = 0xE000 // Base for all shifts and rotates
 	OPASR             = 0xE000 // ASR
-	OPASL             = 0x100  // ASL
+	OPASL             = 0xE100 // ASL
 	OPLSR             = 0xE008 // LSR
 	OPLSL             = 0xE108 // LSL
 	OPROR             = 0xE018 // ROR
 	OPROL             = 0xE118 // ROL
-	OPROXR            = 0xE020 // ROXR
-	OPROXL            = 0xE120 // ROXL
+	OPROXR            = 0xE010 // ROXR
+	OPROXL            = 0xE110 // ROXL
 
 	// Move Instructions
 	OPMOVE        = 0x0000 // MOVE (placeholder, size bits are added)

@@ -3,6 +3,8 @@ package vm
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Urethramancer/m68k/cpu"
 )
@@ -11,55 +13,108 @@ import (
 type VM struct {
 	// CPU instance.
 	CPU *cpu.CPU
-	// Quit flag.
+	// Quit flag (buffered so the runner goroutine never blocks on exit).
 	Quit chan bool
+
+	mu      sync.Mutex
+	running atomic.Bool
+	done    chan struct{}
+	lastErr error
 }
 
 // New creates a VM with a 68k CPU instance and specified amount of memory.
 func New(memsize, cachesize int) *VM {
 	return &VM{
 		CPU:  cpu.New(memsize, cachesize),
-		Quit: make(chan bool),
+		Quit: make(chan bool, 1),
 	}
 }
 
-// Start VM in a goroutine.
+// Start launches the VM execution loop in a goroutine.
 func (v *VM) Start() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if v.done != nil {
+		select {
+		case <-v.done:
+			v.done = nil
+		default:
+			return
+		}
+	}
+
+	v.lastErr = nil
 	v.CPU.Running = true
+	v.running.Store(true)
+	done := make(chan struct{})
+	v.done = done
+
 	go func() {
-		for v.CPU.Running {
+		defer close(done)
+		for v.running.Load() {
 			err := v.CPU.Execute()
 			if err != nil {
-				v.Quit <- true
-				return
+				v.mu.Lock()
+				v.lastErr = err
+				v.mu.Unlock()
+				v.running.Store(false)
+				break
+			}
+			if !v.CPU.Running {
+				v.running.Store(false)
+				break
 			}
 		}
-		v.Quit <- true
+		select {
+		case v.Quit <- true:
+		default:
+		}
 	}()
 }
 
-// Pause the VM.
+// Pause halts the VM loop cleanly and waits for the goroutine to exit.
 func (v *VM) Pause() {
-	v.CPU.Running = false
+	v.running.Store(false)
+	v.mu.Lock()
+	done := v.done
+	v.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
-// Resume the VM.
+// Resume restarts the VM if it is not currently running.
 func (v *VM) Resume() {
-	if !v.CPU.Running {
+	if !v.running.Load() {
 		v.Start()
 	}
 }
 
-// Stop the VM.
+// Stop halts the VM and waits for any active execution goroutine to finish.
 func (v *VM) Stop() {
-	v.CPU.Running = false
-	<-v.Quit
+	v.Pause()
+	select {
+	case <-v.Quit:
+	default:
+	}
 }
 
-// LoadCode to specified address.
-func (v *VM) LoadCode(addr uint32, code []byte) {
+// LastError returns the last execution error recorded by the VM goroutine.
+func (v *VM) LastError() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.lastErr
+}
+
+// LoadCode copies machine code into VM memory at addr and sets PC to addr.
+func (v *VM) LoadCode(addr uint32, code []byte) error {
+	if uint64(addr)+uint64(len(code)) > uint64(len(v.CPU.Mem)) {
+		return fmt.Errorf("code (%d bytes) at 0x%08X exceeds memory size (%d bytes)", len(code), addr, len(v.CPU.Mem))
+	}
 	copy(v.CPU.Mem[addr:], code)
 	v.CPU.PC = addr
+	return nil
 }
 
 // formatSR formats the Status Register bits into a human-readable string.
@@ -73,6 +128,7 @@ func (v *VM) formatSR() string {
 	} else {
 		b.WriteRune('.')
 	}
+	b.WriteRune('.')
 	if (sr & cpu.SRS) != 0 {
 		b.WriteRune('S')
 	} else {
@@ -145,8 +201,8 @@ func (v *VM) DumpRegisters() {
 // DumpMemory prints a hex dump of a memory region.
 func (v *VM) DumpMemory(addr, count uint32) {
 	fmt.Println("---------------- MEMORY DUMP ----------------")
-	if addr+count > uint32(len(v.CPU.Mem)) {
-		fmt.Printf("  Address range [0x%08X - 0x%08X] is out of bounds.\n", addr, addr+count)
+	if uint64(addr)+uint64(count) > uint64(len(v.CPU.Mem)) {
+		fmt.Printf("  Address range [0x%08X - 0x%08X] is out of bounds.\n", addr, uint64(addr)+uint64(count))
 		return
 	}
 	if count == 0 {
@@ -155,11 +211,11 @@ func (v *VM) DumpMemory(addr, count uint32) {
 
 	for i := uint32(0); i < count; i += 16 {
 		lineAddr := addr + i
-		end := i + 16
-		if lineAddr+16 > addr+count {
-			end = count - i
+		lineLen := uint32(16)
+		if count-i < 16 {
+			lineLen = count - i
 		}
-		data := v.CPU.Mem[lineAddr : lineAddr+end]
+		data := v.CPU.Mem[lineAddr : lineAddr+lineLen]
 
 		hexPart := []string{}
 		asciiPart := []rune{}

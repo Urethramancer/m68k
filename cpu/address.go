@@ -2,6 +2,155 @@ package cpu
 
 import "fmt"
 
+// resolvedEA represents a single-evaluated effective address target for
+// read-modify-write instructions so extension words and (An)+/-(An) are
+// only evaluated once.
+type resolvedEA struct {
+	isReg  bool
+	isAddr bool
+	reg    uint16
+	addr   uint32
+}
+
+func (c *CPU) readSizedMem(addr uint32, size Size) (uint32, error) {
+	switch size {
+	case SizeByte:
+		b, err := c.readMemByte(addr)
+		return uint32(b), err
+	case SizeWord:
+		w, err := c.readMemU16(addr)
+		return uint32(w), err
+	case SizeLong:
+		return c.readMemU32(addr)
+	default:
+		return 0, fmt.Errorf("invalid size %d for memory read", size)
+	}
+}
+
+func (c *CPU) writeSizedMem(addr uint32, size Size, value uint32) error {
+	switch size {
+	case SizeByte:
+		return c.writeMemByte(addr, byte(value&0xFF))
+	case SizeWord:
+		return c.writeMemU16(addr, uint16(value&0xFFFF))
+	case SizeLong:
+		return c.writeMemU32(addr, value)
+	default:
+		return fmt.Errorf("invalid size %d for memory write", size)
+	}
+}
+
+func stepSize(size Size, reg uint16) uint32 {
+	inc := uint32(size.Bytes())
+	// On MC68000, byte post-increment / pre-decrement on A7 (SP) steps by 2 to keep the stack word-aligned.
+	if size == SizeByte && reg == 7 {
+		return 2
+	}
+	return inc
+}
+
+// resolveAlterableEA evaluates an alterable effective address once (advancing PC
+// and applying any post-increment / pre-decrement).
+func (c *CPU) resolveAlterableEA(mode, reg uint16, size Size) (resolvedEA, error) {
+	switch mode {
+	case ModeData:
+		return resolvedEA{isReg: true, reg: reg}, nil
+	case ModeAddr:
+		if size == SizeByte {
+			return resolvedEA{}, fmt.Errorf("invalid size .B for address register A%d", reg)
+		}
+		return resolvedEA{isReg: true, isAddr: true, reg: reg}, nil
+	case ModeAddrInd:
+		return resolvedEA{addr: c.A[reg]}, nil
+	case ModeAddrPostInc:
+		addr := c.A[reg]
+		c.A[reg] += stepSize(size, reg)
+		return resolvedEA{addr: addr}, nil
+	case ModeAddrPreDec:
+		c.A[reg] -= stepSize(size, reg)
+		return resolvedEA{addr: c.A[reg]}, nil
+	case ModeAddrDisp:
+		w, err := c.readMemU16(c.PC)
+		if err != nil {
+			return resolvedEA{}, err
+		}
+		c.PC += 2
+		addr := uint32(int32(c.A[reg]) + signExtend16(w))
+		return resolvedEA{addr: addr}, nil
+	case ModeOther:
+		switch reg {
+		case RegAbsShort:
+			w, err := c.readMemU16(c.PC)
+			if err != nil {
+				return resolvedEA{}, err
+			}
+			c.PC += 2
+			return resolvedEA{addr: uint32(signExtend16(w))}, nil
+		case RegAbsLong:
+			addr, err := c.readMemU32(c.PC)
+			if err != nil {
+				return resolvedEA{}, err
+			}
+			c.PC += 4
+			return resolvedEA{addr: addr}, nil
+		default:
+			return resolvedEA{}, fmt.Errorf("invalid destination addressing sub-mode %d for mode %d", reg, mode)
+		}
+	default:
+		return resolvedEA{}, fmt.Errorf("unimplemented destination addressing mode %d", mode)
+	}
+}
+
+func (c *CPU) readResolvedEA(ea resolvedEA, size Size) (uint32, error) {
+	if ea.isReg {
+		if ea.isAddr {
+			if size == SizeWord {
+				return c.A[ea.reg] & 0xFFFF, nil
+			}
+			return c.A[ea.reg], nil
+		}
+		switch size {
+		case SizeByte:
+			return c.D[ea.reg] & 0xFF, nil
+		case SizeWord:
+			return c.D[ea.reg] & 0xFFFF, nil
+		case SizeLong:
+			return c.D[ea.reg], nil
+		default:
+			return 0, fmt.Errorf("invalid size for data register D%d", ea.reg)
+		}
+	}
+	return c.readSizedMem(ea.addr, size)
+}
+
+func (c *CPU) writeResolvedEA(ea resolvedEA, size Size, value uint32) error {
+	if ea.isReg {
+		if ea.isAddr {
+			switch size {
+			case SizeWord:
+				c.A[ea.reg] = uint32(signExtend16(uint16(value)))
+			case SizeLong:
+				c.A[ea.reg] = value
+			default:
+				return fmt.Errorf("invalid size for address register A%d", ea.reg)
+			}
+			return nil
+		}
+		switch size {
+		case SizeByte:
+			c.D[ea.reg] = (c.D[ea.reg] & 0xFFFFFF00) | (value & 0xFF)
+		case SizeWord:
+			c.D[ea.reg] = (c.D[ea.reg] & 0xFFFF0000) | (value & 0xFFFF)
+		case SizeLong:
+			c.D[ea.reg] = value
+		default:
+			return fmt.Errorf("invalid size for data register D%d", ea.reg)
+		}
+		return nil
+	}
+	return c.writeSizedMem(ea.addr, size, value)
+}
+
 // GetOperand fetches a value using the specified addressing mode.
 // This is the core of resolving the "source" part of an instruction.
 func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
@@ -20,107 +169,79 @@ func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
 		val := c.A[reg]
 		switch size {
 		case SizeByte:
-			return val & 0xFF, nil
+			return 0, fmt.Errorf("invalid size .B for address register A%d", reg)
 		case SizeWord:
 			return val & 0xFFFF, nil
 		case SizeLong:
 			return val, nil
 		}
 	case ModeAddrInd: // Address Register Indirect
-		addr := c.A[reg]
-		switch size {
-		case SizeByte:
-			return uint32(c.Mem[addr]), nil
-		case SizeWord:
-			return uint32(c.ReadU16(addr)), nil
-		case SizeLong:
-			return c.ReadU32(addr), nil
-		}
+		return c.readSizedMem(c.A[reg], size)
 	case ModeAddrPostInc: // Address Register Indirect with Postincrement
 		addr := c.A[reg]
-		increment := uint32(size.Bytes())
-		// Byte operations on address registers (except A7) increment by 2
-		if size == SizeByte && reg != 7 {
-			increment = 2
+		val, err := c.readSizedMem(addr, size)
+		if err != nil {
+			return 0, err
 		}
-		c.A[reg] += increment
-
-		switch size {
-		case SizeByte:
-			return uint32(c.Mem[addr]), nil
-		case SizeWord:
-			return uint32(c.ReadU16(addr)), nil
-		case SizeLong:
-			return c.ReadU32(addr), nil
-		}
+		c.A[reg] += stepSize(size, reg)
+		return val, nil
 	case ModeAddrPreDec: // Address Register Indirect with Predecrement
-		increment := uint32(size.Bytes())
-		// Byte operations on address registers (except A7) increment by 2
-		if size == SizeByte && reg != 7 {
-			increment = 2
+		addr := c.A[reg] - stepSize(size, reg)
+		val, err := c.readSizedMem(addr, size)
+		if err != nil {
+			return 0, err
 		}
-		c.A[reg] -= increment
-		addr := c.A[reg]
-
-		switch size {
-		case SizeByte:
-			return uint32(c.Mem[addr]), nil
-		case SizeWord:
-			return uint32(c.ReadU16(addr)), nil
-		case SizeLong:
-			return c.ReadU32(addr), nil
-		}
+		c.A[reg] = addr
+		return val, nil
 	case ModeAddrDisp: // Address Register Indirect with Displacement
-		displacement := signExtend16(c.ReadU16(c.PC))
-		c.PC += 2
-		addr := uint32(int32(c.A[reg]) + displacement)
-		switch size {
-		case SizeByte:
-			return uint32(c.Mem[addr]), nil
-		case SizeWord:
-			return uint32(c.ReadU16(addr)), nil
-		case SizeLong:
-			return c.ReadU32(addr), nil
+		w, err := c.readMemU16(c.PC)
+		if err != nil {
+			return 0, err
 		}
+		c.PC += 2
+		addr := uint32(int32(c.A[reg]) + signExtend16(w))
+		return c.readSizedMem(addr, size)
 	case ModeOther: // Miscellaneous modes
 		switch reg {
 		case RegAbsShort: // Absolute Short
-			addr := uint32(signExtend16(c.ReadU16(c.PC)))
+			w, err := c.readMemU16(c.PC)
+			if err != nil {
+				return 0, err
+			}
 			c.PC += 2
-			switch size {
-			case SizeByte:
-				return uint32(c.Mem[addr]), nil
-			case SizeWord:
-				return uint32(c.ReadU16(addr)), nil
-			case SizeLong:
-				return c.ReadU32(addr), nil
-			}
+			addr := uint32(signExtend16(w))
+			return c.readSizedMem(addr, size)
 		case RegAbsLong: // Absolute Long
-			addr := c.ReadU32(c.PC)
+			addr, err := c.readMemU32(c.PC)
+			if err != nil {
+				return 0, err
+			}
 			c.PC += 4
-			switch size {
-			case SizeByte:
-				return uint32(c.Mem[addr]), nil
-			case SizeWord:
-				return uint32(c.ReadU16(addr)), nil
-			case SizeLong:
-				return c.ReadU32(addr), nil
-			}
+			return c.readSizedMem(addr, size)
 		case RegImmediate: // Immediate
-			var val uint32
 			switch size {
 			case SizeByte:
-				// Byte immediates are stored as a word, high byte is ignored
-				val = uint32(c.ReadU16(c.PC) & 0xFF)
+				w, err := c.readMemU16(c.PC)
+				if err != nil {
+					return 0, err
+				}
 				c.PC += 2
+				return uint32(w & 0xFF), nil
 			case SizeWord:
-				val = uint32(c.ReadU16(c.PC))
+				w, err := c.readMemU16(c.PC)
+				if err != nil {
+					return 0, err
+				}
 				c.PC += 2
+				return uint32(w), nil
 			case SizeLong:
-				val = c.ReadU32(c.PC)
+				v, err := c.readMemU32(c.PC)
+				if err != nil {
+					return 0, err
+				}
 				c.PC += 4
+				return v, nil
 			}
-			return val, nil
 		default:
 			return 0, fmt.Errorf("unimplemented source addressing sub-mode %d for mode %d", reg, mode)
 		}
@@ -133,132 +254,11 @@ func (c *CPU) GetOperand(mode, reg uint16, size Size) (uint32, error) {
 // PutOperand writes a value using the specified addressing mode.
 // This is the core of resolving the "destination" part of an instruction.
 func (c *CPU) PutOperand(mode, reg uint16, size Size, value uint32) error {
-	switch mode {
-	case ModeData: // Data Register Direct
-		switch size {
-		case SizeByte:
-			c.D[reg] = (c.D[reg] & 0xFFFFFF00) | (value & 0xFF)
-		case SizeWord:
-			c.D[reg] = (c.D[reg] & 0xFFFF0000) | (value & 0xFFFF)
-		case SizeLong:
-			c.D[reg] = value
-		default:
-			return fmt.Errorf("invalid size for put operand to D%d", reg)
-		}
-		return nil
-	case ModeAddr: // Address Register Direct
-		switch size {
-		case SizeByte:
-			return fmt.Errorf("invalid size .B for put operand to A%d", reg)
-		case SizeWord:
-			c.A[reg] = uint32(signExtend16(uint16(value)))
-		case SizeLong:
-			c.A[reg] = value
-		default:
-			return fmt.Errorf("invalid size for put operand to A%d", reg)
-		}
-		return nil
-	case ModeAddrInd: // Address Register Indirect
-		addr := c.A[reg]
-		switch size {
-		case SizeByte:
-			c.Mem[addr] = byte(value & 0xFF)
-		case SizeWord:
-			c.WriteU16(addr, uint16(value&0xFFFF))
-		case SizeLong:
-			c.WriteU32(addr, value)
-		default:
-			return fmt.Errorf("invalid size for put operand to (A%d)", reg)
-		}
-		return nil
-	case ModeAddrPostInc: // Address Register Indirect with Postincrement
-		addr := c.A[reg]
-		increment := uint32(size.Bytes())
-		if size == SizeByte && reg != 7 {
-			increment = 2
-		}
-		c.A[reg] += increment
-
-		switch size {
-		case SizeByte:
-			c.Mem[addr] = byte(value & 0xFF)
-		case SizeWord:
-			c.WriteU16(addr, uint16(value&0xFFFF))
-		case SizeLong:
-			c.WriteU32(addr, value)
-		default:
-			return fmt.Errorf("invalid size for put operand to (A%d)+", reg)
-		}
-		return nil
-	case ModeAddrPreDec: // Address Register Indirect with Predecrement
-		increment := uint32(size.Bytes())
-		if size == SizeByte && reg != 7 {
-			increment = 2
-		}
-		c.A[reg] -= increment
-		addr := c.A[reg]
-		switch size {
-		case SizeByte:
-			c.Mem[addr] = byte(value & 0xFF)
-		case SizeWord:
-			c.WriteU16(addr, uint16(value&0xFFFF))
-		case SizeLong:
-			c.WriteU32(addr, value)
-		default:
-			return fmt.Errorf("invalid size for put operand to -(A%d)", reg)
-		}
-		return nil
-	case ModeAddrDisp: // Address Register Indirect with Displacement
-		// FIX: Do not advance PC here. It is handled by GetOperand.
-		displacement := signExtend16(c.ReadU16(c.PC))
-		addr := uint32(int32(c.A[reg]) + displacement)
-		switch size {
-		case SizeByte:
-			c.Mem[addr] = byte(value & 0xFF)
-		case SizeWord:
-			c.WriteU16(addr, uint16(value&0xFFFF))
-		case SizeLong:
-			c.WriteU32(addr, value)
-		default:
-			return fmt.Errorf("invalid size for put operand to (d16,A%d)", reg)
-		}
-		return nil
-	case ModeOther: // Miscellaneous modes
-		switch reg {
-		case RegAbsShort: // Absolute Short
-			// FIX: Do not advance PC here.
-			addr := uint32(signExtend16(c.ReadU16(c.PC)))
-			switch size {
-			case SizeByte:
-				c.Mem[addr] = byte(value & 0xFF)
-			case SizeWord:
-				c.WriteU16(addr, uint16(value&0xFFFF))
-			case SizeLong:
-				c.WriteU32(addr, value)
-			default:
-				return fmt.Errorf("invalid size for put operand to (xxx).W")
-			}
-			return nil
-		case RegAbsLong: // Absolute Long
-			// FIX: Do not advance PC here.
-			addr := c.ReadU32(c.PC)
-			switch size {
-			case SizeByte:
-				c.Mem[addr] = byte(value & 0xFF)
-			case SizeWord:
-				c.WriteU16(addr, uint16(value&0xFFFF))
-			case SizeLong:
-				c.WriteU32(addr, value)
-			default:
-				return fmt.Errorf("invalid size for put operand to (xxx).L")
-			}
-			return nil
-		default:
-			return fmt.Errorf("invalid destination addressing sub-mode %d for mode %d", reg, mode)
-		}
-	default:
-		return fmt.Errorf("unimplemented destination addressing mode %d", mode)
+	ea, err := c.resolveAlterableEA(mode, reg, size)
+	if err != nil {
+		return err
 	}
+	return c.writeResolvedEA(ea, size, value)
 }
 
 // signExtend16 correctly sign-extends a 16-bit value to 32 bits.

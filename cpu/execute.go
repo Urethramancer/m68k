@@ -9,7 +9,10 @@ func (c *CPU) Execute() error {
 	}
 
 	// Fetch
-	opcode := c.ReadU16(c.PC)
+	opcode, err := c.readMemU16(c.PC)
+	if err != nil {
+		return fmt.Errorf("fetch failed: %w", err)
+	}
 	c.PC += 2
 
 	// Decode
