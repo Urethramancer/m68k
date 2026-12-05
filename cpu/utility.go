@@ -210,3 +210,87 @@ func (c *CPU) setFlagsArith(src, dst, result uint32, size Size) {
 		c.SR |= SRV
 	}
 }
+
+func sizeMasks(size Size) (mask uint32, msb uint32) {
+	switch size {
+	case SizeByte:
+		return 0xFF, 0x80
+	case SizeWord:
+		return 0xFFFF, 0x8000
+	default:
+		return 0xFFFFFFFF, 0x80000000
+	}
+}
+
+// setFlagsSub sets X, N, Z, V, and C for subtraction (dst - src).
+func (c *CPU) setFlagsSub(src, dst, result uint32, size Size) {
+	c.SR &^= (SRX | SRN | SRZ | SRV | SRC)
+	mask, msb := sizeMasks(size)
+
+	a := dst & mask
+	b := src & mask
+	r := result & mask
+
+	if r == 0 {
+		c.SR |= SRZ
+	}
+	if (r & msb) != 0 {
+		c.SR |= SRN
+	}
+	if a < b {
+		c.SR |= SRC | SRX
+	}
+	if ((a ^ b) & (a ^ r) & msb) != 0 {
+		c.SR |= SRV
+	}
+}
+
+// setFlagsAddX sets X, N, Z, V, and C for extended addition (dst + src + X).
+// Per MC68000 spec, Z is cleared if non-zero and unchanged if zero.
+func (c *CPU) setFlagsAddX(src, dst, x uint32, size Size) uint32 {
+	mask, msb := sizeMasks(size)
+	a := uint64(dst & mask)
+	b := uint64(src & mask)
+	sum := a + b + uint64(x)
+	r := sum & uint64(mask)
+
+	c.SR &^= (SRX | SRN | SRV | SRC)
+	if r != 0 {
+		c.SR &^= SRZ
+	}
+	if (r & uint64(msb)) != 0 {
+		c.SR |= SRN
+	}
+	if sum > uint64(mask) {
+		c.SR |= SRC | SRX
+	}
+	if ((^(a ^ b) & (a ^ r)) & uint64(msb)) != 0 {
+		c.SR |= SRV
+	}
+	return uint32(r)
+}
+
+// setFlagsSubX sets X, N, Z, V, and C for extended subtraction (dst - src - X).
+// Per MC68000 spec, Z is cleared if non-zero and unchanged if zero.
+func (c *CPU) setFlagsSubX(src, dst, x uint32, size Size) uint32 {
+	mask, msb := sizeMasks(size)
+	a := uint64(dst & mask)
+	b := uint64(src & mask)
+	sub := b + uint64(x)
+	r := (a - sub) & uint64(mask)
+
+	c.SR &^= (SRX | SRN | SRV | SRC)
+	if r != 0 {
+		c.SR &^= SRZ
+	}
+	if (r & uint64(msb)) != 0 {
+		c.SR |= SRN
+	}
+	if a < sub {
+		c.SR |= SRC | SRX
+	}
+	if (((a ^ b) & (a ^ r)) & uint64(msb)) != 0 {
+		c.SR |= SRV
+	}
+	return uint32(r)
+}
