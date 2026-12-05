@@ -5,7 +5,11 @@ import (
 	"fmt"
 )
 
+// AddressMask masks 32-bit effective addresses to the MC68000's 24-bit address bus (16 MB).
+const AddressMask uint32 = 0x00FFFFFF
+
 func (c *CPU) checkBounds(addr uint32, size uint64) error {
+	addr &= AddressMask
 	if uint64(addr)+size > uint64(len(c.Mem)) {
 		return fmt.Errorf("memory access out of bounds at 0x%08X (size %d, mem %d)", addr, size, len(c.Mem))
 	}
@@ -18,12 +22,13 @@ func (c *CPU) checkAccess(addr uint32, size Size) error {
 		return fmt.Errorf("invalid access size %d", size)
 	}
 	if n > 1 && addr&1 != 0 {
-		return fmt.Errorf("address error: unaligned %d-byte access at 0x%08X", n, addr)
+		return fmt.Errorf("address error: unaligned %d-byte access at 0x%08X", n, addr&AddressMask)
 	}
 	return c.checkBounds(addr, n)
 }
 
 func (c *CPU) readMemByte(addr uint32) (byte, error) {
+	addr &= AddressMask
 	if err := c.checkBounds(addr, 1); err != nil {
 		return 0, err
 	}
@@ -31,6 +36,7 @@ func (c *CPU) readMemByte(addr uint32) (byte, error) {
 }
 
 func (c *CPU) writeMemByte(addr uint32, val byte) error {
+	addr &= AddressMask
 	if err := c.checkBounds(addr, 1); err != nil {
 		return err
 	}
@@ -39,6 +45,7 @@ func (c *CPU) writeMemByte(addr uint32, val byte) error {
 }
 
 func (c *CPU) readMemU16(addr uint32) (uint16, error) {
+	addr &= AddressMask
 	if addr&1 != 0 {
 		return 0, fmt.Errorf("address error: unaligned word read at 0x%08X", addr)
 	}
@@ -49,6 +56,7 @@ func (c *CPU) readMemU16(addr uint32) (uint16, error) {
 }
 
 func (c *CPU) writeMemU16(addr uint32, val uint16) error {
+	addr &= AddressMask
 	if addr&1 != 0 {
 		return fmt.Errorf("address error: unaligned word write at 0x%08X", addr)
 	}
@@ -60,6 +68,7 @@ func (c *CPU) writeMemU16(addr uint32, val uint16) error {
 }
 
 func (c *CPU) readMemU32(addr uint32) (uint32, error) {
+	addr &= AddressMask
 	if addr&1 != 0 {
 		return 0, fmt.Errorf("address error: unaligned long read at 0x%08X", addr)
 	}
@@ -70,6 +79,7 @@ func (c *CPU) readMemU32(addr uint32) (uint32, error) {
 }
 
 func (c *CPU) writeMemU32(addr uint32, val uint32) error {
+	addr &= AddressMask
 	if addr&1 != 0 {
 		return fmt.Errorf("address error: unaligned long write at 0x%08X", addr)
 	}
@@ -80,36 +90,40 @@ func (c *CPU) writeMemU32(addr uint32, val uint32) error {
 	return nil
 }
 
-// ReadU16 reads a big-endian 16-bit word from memory at the given address.
+// ReadU16 reads a big-endian 16-bit word from memory at the given 24-bit bus address.
 // Returns 0 if the access is out of bounds.
 func (c *CPU) ReadU16(addr uint32) uint16 {
+	addr &= AddressMask
 	if c.checkBounds(addr, 2) != nil {
 		return 0
 	}
 	return binary.BigEndian.Uint16(c.Mem[addr:])
 }
 
-// WriteU16 writes a 16-bit word to memory at the given address in big-endian format.
+// WriteU16 writes a 16-bit word to memory at the given 24-bit bus address in big-endian format.
 // No-op if the access is out of bounds.
 func (c *CPU) WriteU16(addr uint32, val uint16) {
+	addr &= AddressMask
 	if c.checkBounds(addr, 2) != nil {
 		return
 	}
 	binary.BigEndian.PutUint16(c.Mem[addr:], val)
 }
 
-// ReadU32 reads a big-endian 32-bit long word from memory at the given address.
+// ReadU32 reads a big-endian 32-bit long word from memory at the given 24-bit bus address.
 // Returns 0 if the access is out of bounds.
 func (c *CPU) ReadU32(addr uint32) uint32 {
+	addr &= AddressMask
 	if c.checkBounds(addr, 4) != nil {
 		return 0
 	}
 	return binary.BigEndian.Uint32(c.Mem[addr:])
 }
 
-// WriteU32 writes a 32-bit long word to memory at the given address in big-endian format.
+// WriteU32 writes a 32-bit long word to memory at the given 24-bit bus address in big-endian format.
 // No-op if the access is out of bounds.
 func (c *CPU) WriteU32(addr uint32, val uint32) {
+	addr &= AddressMask
 	if c.checkBounds(addr, 4) != nil {
 		return
 	}
