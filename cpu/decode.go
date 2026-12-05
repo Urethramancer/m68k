@@ -66,8 +66,21 @@ func (c *CPU) Decode(opcode uint16) (*DecodedInstruction, error) {
 			inst.OpMode = (opcode >> 3) & 0x1
 			return inst, nil
 		}
+		if (opcode & 0x00C0) == 0x00C0 {
+			inst.Handler = (*CPU).opDIV
+			inst.Size = SizeWord
+			inst.OpMode = (opcode >> 8) & 0x1 // 0 = DIVU, 1 = DIVS
+			inst.DstReg = (opcode >> 9) & 0x7
+			inst.SrcMode = (opcode >> 3) & 0x7
+			inst.SrcReg = opcode & 0x7
+			return inst, nil
+		}
 	case 0b1001: // SUB, SUBA, SUBX
 		return c.decodeAddSub(opcode, inst, true)
+	case 0b1010: // Line-A unimplemented instruction (vector 10)
+		inst.Handler = (*CPU).opIllegal
+		inst.DstReg = uint16(VecLineA)
+		return inst, nil
 	case 0b1100: // AND / MULU / MULS / EXG / ABCD
 		if (opcode & 0x01F0) == 0x0100 {
 			inst.Handler = (*CPU).opABCD
@@ -81,8 +94,23 @@ func (c *CPU) Decode(opcode uint16) (*DecodedInstruction, error) {
 		return c.decodeAddSub(opcode, inst, false)
 	case 0b1110: // Shifts & Rotates
 		return c.decodeShiftRotate(opcode, inst)
+	case 0b1111: // Line-F unimplemented instruction (vector 11)
+		inst.Handler = (*CPU).opIllegal
+		inst.DstReg = uint16(VecLineF)
+		return inst, nil
 	case 0b0100: // Miscellaneous group
 		switch {
+		case opcode == OPILLEGAL: // ILLEGAL (0x4AFC)
+			inst.Handler = (*CPU).opIllegal
+			inst.DstReg = uint16(VecIllegal)
+			return inst, nil
+		case (opcode & 0x01C0) == 0x0180: // CHK.W <ea>,Dn
+			inst.Handler = (*CPU).opCHK
+			inst.Size = SizeWord
+			inst.DstReg = (opcode >> 9) & 0x7
+			inst.SrcMode = (opcode >> 3) & 0x7
+			inst.SrcReg = opcode & 0x7
+			return inst, nil
 		case opcode&0xFFC0 == OPMOVEFromSR: // MOVE SR,<ea>
 			inst.Handler = (*CPU).opMOVEFromSR
 			inst.Size = SizeWord
@@ -124,8 +152,14 @@ func (c *CPU) Decode(opcode uint16) (*DecodedInstruction, error) {
 		case opcode == OPNOP: // NOP (0x4E71)
 			inst.Handler = (*CPU).opNOP
 			return inst, nil
+		case opcode == OPRTE: // RTE (0x4E73)
+			inst.Handler = (*CPU).opRTE
+			return inst, nil
 		case opcode == OPRTS: // RTS (0x4E75)
 			inst.Handler = (*CPU).opRTS
+			return inst, nil
+		case opcode == OPTRAPV: // TRAPV (0x4E76)
+			inst.Handler = (*CPU).opTRAPV
 			return inst, nil
 		}
 	}

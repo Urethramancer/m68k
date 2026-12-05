@@ -22,7 +22,7 @@ func (c *CPU) checkAccess(addr uint32, size Size) error {
 		return fmt.Errorf("invalid access size %d", size)
 	}
 	if n > 1 && addr&1 != 0 {
-		return fmt.Errorf("address error: unaligned %d-byte access at 0x%08X", n, addr&AddressMask)
+		return fmt.Errorf("%w: unaligned %d-byte access at 0x%08X", errAddressError, n, addr&AddressMask)
 	}
 	return c.checkBounds(addr, n)
 }
@@ -47,7 +47,7 @@ func (c *CPU) writeMemByte(addr uint32, val byte) error {
 func (c *CPU) readMemU16(addr uint32) (uint16, error) {
 	addr &= AddressMask
 	if addr&1 != 0 {
-		return 0, fmt.Errorf("address error: unaligned word read at 0x%08X", addr)
+		return 0, fmt.Errorf("%w: unaligned word read at 0x%08X", errAddressError, addr)
 	}
 	if err := c.checkBounds(addr, 2); err != nil {
 		return 0, err
@@ -58,7 +58,7 @@ func (c *CPU) readMemU16(addr uint32) (uint16, error) {
 func (c *CPU) writeMemU16(addr uint32, val uint16) error {
 	addr &= AddressMask
 	if addr&1 != 0 {
-		return fmt.Errorf("address error: unaligned word write at 0x%08X", addr)
+		return fmt.Errorf("%w: unaligned word write at 0x%08X", errAddressError, addr)
 	}
 	if err := c.checkBounds(addr, 2); err != nil {
 		return err
@@ -70,7 +70,7 @@ func (c *CPU) writeMemU16(addr uint32, val uint16) error {
 func (c *CPU) readMemU32(addr uint32) (uint32, error) {
 	addr &= AddressMask
 	if addr&1 != 0 {
-		return 0, fmt.Errorf("address error: unaligned long read at 0x%08X", addr)
+		return 0, fmt.Errorf("%w: unaligned long read at 0x%08X", errAddressError, addr)
 	}
 	if err := c.checkBounds(addr, 4); err != nil {
 		return 0, err
@@ -81,7 +81,7 @@ func (c *CPU) readMemU32(addr uint32) (uint32, error) {
 func (c *CPU) writeMemU32(addr uint32, val uint32) error {
 	addr &= AddressMask
 	if addr&1 != 0 {
-		return fmt.Errorf("address error: unaligned long write at 0x%08X", addr)
+		return fmt.Errorf("%w: unaligned long write at 0x%08X", errAddressError, addr)
 	}
 	if err := c.checkBounds(addr, 4); err != nil {
 		return err

@@ -42,6 +42,12 @@ func (c *CPU) opMOVEA(inst *DecodedInstruction) error {
 
 // opMOVE handles the general MOVE instruction.
 func (c *CPU) opMOVE(inst *DecodedInstruction) error {
+	savedSrcA := uint32(0)
+	restoreSrcA := inst.SrcMode == ModeAddrPostInc || inst.SrcMode == ModeAddrPreDec
+	if restoreSrcA {
+		savedSrcA = c.A[inst.SrcReg]
+	}
+
 	value, err := c.GetOperand(inst.SrcMode, inst.SrcReg, inst.Size)
 	if err != nil {
 		return fmt.Errorf("MOVE failed to get source operand: %w", err)
@@ -49,6 +55,9 @@ func (c *CPU) opMOVE(inst *DecodedInstruction) error {
 
 	err = c.PutOperand(inst.DstMode, inst.DstReg, inst.Size, value)
 	if err != nil {
+		if restoreSrcA {
+			c.A[inst.SrcReg] = savedSrcA
+		}
 		return fmt.Errorf("MOVE failed to put destination operand: %w", err)
 	}
 
