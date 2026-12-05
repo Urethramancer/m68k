@@ -41,7 +41,7 @@ func (asm *assembler) assembleLink(mn Mnemonic, operands []Operand) ([]uint16, e
 	if !immOp.IsImmediate() {
 		return nil, fmt.Errorf("second operand of LINK must be an immediate displacement")
 	}
-	disp, err := asm.parseConstant(immOp.Raw)
+	disp, err := asm.parseImmediate(immOp.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid LINK displacement '%s': %w", immOp.Raw, err)
 	}

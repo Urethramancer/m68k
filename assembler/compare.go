@@ -113,7 +113,7 @@ func (asm *assembler) assembleCmpi(mn Mnemonic, src, dst Operand) ([]uint16, err
 	}
 	opword |= eaBits
 
-	val, err := asm.parseConstant(src.Raw)
+	val, err := asm.parseImmediate(src.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid immediate value '%s': %w", src.Raw, err)
 	}

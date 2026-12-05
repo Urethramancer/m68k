@@ -44,9 +44,6 @@ func setOpwordSize(opword uint16, size cpu.Size, sizeMap map[cpu.Size]uint16) (u
 
 // encodeEA converts an operand into its 6-bit EA field and any necessary extension words.
 // It requires the instruction size to correctly handle immediate values.
-// Note: parseConstant accepts single-quoted character literals (with simple escapes) and numeric
-// formats like $hex, 0xhex, %binary. Passing op.Raw may include a leading '#'; parseConstant will
-// strip it as needed.
 func (asm *assembler) encodeEA(op Operand, size cpu.Size) (uint16, []uint16, error) {
 	var word uint16
 	var exts []uint16
@@ -97,7 +94,7 @@ func (asm *assembler) encodeEA(op Operand, size cpu.Size) (uint16, []uint16, err
 
 		case cpu.ModeImmediate: // #<data>
 			word = (cpu.ModeOther << 3) | cpu.ModeImmediate
-			val, err := asm.parseConstant(op.Raw)
+			val, err := asm.parseImmediate(op.Raw)
 			if err != nil {
 				return 0, nil, fmt.Errorf("can't parse immediate value '%s': %w", op.Raw, err)
 			}

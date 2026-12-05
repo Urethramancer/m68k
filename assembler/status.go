@@ -123,6 +123,15 @@ func (asm *assembler) assembleMoveToSr(src Operand) ([]uint16, error) {
 	if src.Mode == cpu.ModeAddr {
 		return nil, fmt.Errorf("MOVE to SR source cannot be an address register")
 	}
+	if src.IsImmediate() {
+		val, err := asm.parseImmediate(src.Raw)
+		if err != nil {
+			return nil, fmt.Errorf("MOVE to SR invalid immediate '%s': %w", src.Raw, err)
+		}
+		if val < -32768 || val > 0xFFFF {
+			return nil, fmt.Errorf("MOVE to SR immediate out of 16-bit range: %d", val)
+		}
+	}
 	eaBits, eaExt, err := asm.encodeEA(src, cpu.SizeWord)
 	if err != nil {
 		return nil, err
@@ -136,6 +145,15 @@ func (asm *assembler) assembleMoveToSr(src Operand) ([]uint16, error) {
 func (asm *assembler) assembleMoveToCcr(src Operand) ([]uint16, error) {
 	if src.Mode == cpu.ModeAddr {
 		return nil, fmt.Errorf("MOVE to CCR source cannot be an address register")
+	}
+	if src.IsImmediate() {
+		val, err := asm.parseImmediate(src.Raw)
+		if err != nil {
+			return nil, fmt.Errorf("MOVE to CCR invalid immediate '%s': %w", src.Raw, err)
+		}
+		if val < -32768 || val > 0xFFFF {
+			return nil, fmt.Errorf("MOVE to CCR immediate out of 16-bit range: %d", val)
+		}
 	}
 	eaBits, eaExt, err := asm.encodeEA(src, cpu.SizeWord)
 	if err != nil {
@@ -201,7 +219,7 @@ func (asm *assembler) assembleLogicImmediateToSr(baseOpcode uint16, src Operand,
 	if !src.IsImmediate() {
 		return nil, fmt.Errorf("%s requires an immediate source operand", opname)
 	}
-	val, err := asm.parseConstant(src.Raw)
+	val, err := asm.parseImmediate(src.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s invalid immediate '%s': %w", opname, src.Raw, err)
 	}

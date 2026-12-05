@@ -97,7 +97,7 @@ func (asm *assembler) assembleShiftRotate(mn Mnemonic, operands []Operand) ([]ui
 		}
 
 		if src.IsImmediate() {
-			count, err := asm.parseConstant(src.Raw)
+			count, err := asm.parseImmediate(src.Raw)
 			if err != nil {
 				return nil, fmt.Errorf("invalid shift/rotate count '%s': %w", src.Raw, err)
 			}
@@ -150,7 +150,7 @@ func (asm *assembler) assembleBitManipulation(mn Mnemonic, operands []Operand) (
 
 	// Immediate form: <op> #imm, <ea>
 	if src.IsImmediate() {
-		val, err := asm.parseConstant(src.Raw)
+		val, err := asm.parseImmediate(src.Raw)
 		if err != nil {
 			return nil, err
 		}

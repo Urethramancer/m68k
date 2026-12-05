@@ -19,10 +19,18 @@ const (
 	RegStatus = 0xFFFF
 )
 
+// equDef stores a deferred EQU definition for resolution across passes.
+type equDef struct {
+	name string
+	expr string
+	line int
+}
+
 // assembler holds the internal state for a single assembly run.
 type assembler struct {
 	symbols     map[string]int64
 	labels      map[string]uint32
+	equs        []equDef
 	baseAddress uint32
 }
 
@@ -71,12 +79,21 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 		}
 	}
 
+	// Verify all EQU definitions resolved cleanly.
+	for _, eq := range asm.equs {
+		if _, err := asm.parseConstant(eq.expr); err != nil {
+			return nil, fmt.Errorf("line %d: invalid equ value for %s: %v", eq.line, eq.name, err)
+		}
+	}
+
 	// Final Code Generation Pass
 	var out []byte
 	pc := baseAddress
+	hasEmitted := false
 
 	for _, n := range nodes {
 		if n.Type == NodeLabel {
+			hasEmitted = true
 			continue
 		}
 
@@ -92,15 +109,17 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				if err != nil {
 					return nil, fmt.Errorf("invalid org address '%s': %w", n.Parts[1], err)
 				}
-				if addr < 0 || addr > 0xFFFFFFFF || uint32(addr) < baseAddress {
-					return nil, fmt.Errorf("org address 0x%X is out of range (base 0x%X)", addr, baseAddress)
+				if addr < 0 || addr > 0xFFFFFFFF {
+					return nil, fmt.Errorf("org address 0x%X is out of range", addr)
 				}
 				target := uint32(addr)
-				if target < pc {
-					return nil, fmt.Errorf("org address 0x%X moves backwards from current PC 0x%X", target, pc)
-				}
-				if len(out) > 0 && target > pc {
-					out = append(out, make([]byte, target-pc)...)
+				if hasEmitted {
+					if target < pc {
+						return nil, fmt.Errorf("org address 0x%X moves backwards from current PC 0x%X", target, pc)
+					}
+					if target > pc {
+						out = append(out, make([]byte, target-pc)...)
+					}
 				}
 				pc = target
 				continue
@@ -108,6 +127,7 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				if pc%2 != 0 {
 					out = append(out, 0x00)
 					pc++
+					hasEmitted = true
 				}
 				continue
 			default:
@@ -119,6 +139,7 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				if len(bytes) > 0 {
 					out = append(out, bytes...)
 					pc += uint32(len(bytes))
+					hasEmitted = true
 				}
 			}
 		} else {
@@ -135,6 +156,7 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 				bytes := cpu.WordsToBytes(words)
 				out = append(out, bytes...)
 				pc += uint32(len(bytes))
+				hasEmitted = true
 			}
 		}
 	}
@@ -142,10 +164,31 @@ func (asm *assembler) assemble(src string, baseAddress uint32) ([]byte, error) {
 	return out, nil
 }
 
+// resolveEqus evaluates all pending EQU definitions iteratively until no more
+// values change in the current pass.
+func (asm *assembler) resolveEqus() bool {
+	changed := false
+	for progress := true; progress; {
+		progress = false
+		for _, eq := range asm.equs {
+			val, err := asm.parseConstant(eq.expr)
+			if err != nil {
+				continue
+			}
+			if prev, ok := asm.symbols[eq.name]; !ok || prev != val {
+				asm.symbols[eq.name] = val
+				changed = true
+				progress = true
+			}
+		}
+	}
+	return changed
+}
+
 // runSizingPass executes one sizing/label resolution pass and returns true if anything changed.
 func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 	pc := asm.baseAddress
-	changed := false
+	changed := asm.resolveEqus()
 
 	for _, n := range nodes {
 		if n.Type == NodeLabel {
@@ -168,14 +211,13 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 				}
 				addr, err := asm.parseConstant(n.Parts[1])
 				if err != nil {
-					return false, err
+					// Defer unresolved forward EQU in ORG until resolved; final pass will report if still invalid.
+					continue
 				}
-				if addr < 0 || addr > 0xFFFFFFFF || uint32(addr) < asm.baseAddress {
-					return false, fmt.Errorf("org address 0x%X is out of range (base 0x%X)", addr, asm.baseAddress)
+				if addr < 0 || addr > 0xFFFFFFFF {
+					return false, fmt.Errorf("org address 0x%X is out of range", addr)
 				}
-				if uint32(addr) < pc {
-					return false, fmt.Errorf("org address 0x%X moves backwards from current PC 0x%X", uint32(addr), pc)
-				}
+				// Allow layout to converge before enforcing backwards ORG on the final pass.
 				pc = uint32(addr)
 				continue
 			}
@@ -196,7 +238,11 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 				// For other instructions, generate to find size.
 				words, err := asm.generateInstructionCode(n, pc, false)
 				if err != nil {
-					size = 2
+					if oldSize > 0 {
+						size = oldSize
+					} else {
+						size = 2
+					}
 				} else {
 					size = uint32(len(words) * 2)
 				}
@@ -209,6 +255,9 @@ func (asm *assembler) runSizingPass(nodes []*Node) (bool, error) {
 		}
 		pc += size
 	}
+	if asm.resolveEqus() {
+		changed = true
+	}
 	return changed, nil
 }
 
@@ -217,63 +266,110 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 	operands := make([]Operand, len(n.Operands))
 	copy(operands, n.Operands)
 
+	// The M68k calculates PC-relative offsets from the address of the displacement
+	// extension word. Normally that is pc + 2, except for instructions that emit an
+	// extra extension word (register mask or static bit number) before the EA.
+	offsetPC := pc + 2
+	mnLower := strings.ToLower(n.Mnemonic.Value)
+	if mnLower == "movem" {
+		offsetPC = pc + 4
+	} else if (mnLower == "btst" || mnLower == "bchg" || mnLower == "bclr" || mnLower == "bset") &&
+		len(operands) == 2 && operands[0].IsImmediate() {
+		offsetPC = pc + 4
+	}
+
 	for i := range operands {
 		op := &operands[i]
-		isBareLabel := op.Mode == cpu.ModeOther && op.Register == RegLabel
-		// Check if the parser explicitly identified this as PC-relative with a label
-		isExplicitPCRel := op.Mode == cpu.ModeOther && op.Register == cpu.ModePCRelative && op.Label != ""
-		isExplicitPCIndex := op.Mode == cpu.ModeOther && op.Register == cpu.RegPCIndex && op.Label != ""
 
-		if isBareLabel || isExplicitPCRel || isExplicitPCIndex {
-			target, ok := asm.labels[op.Label]
-			if !ok {
+		// Resolve deferred expressions on addressing modes.
+		if op.Expr != "" {
+			val, err := asm.parseConstant(op.Expr)
+			if err != nil {
 				if finalPass {
-					return nil, fmt.Errorf("undefined label: %s", op.Label)
+					return nil, fmt.Errorf("cannot resolve expression '%s': %w", op.Expr, err)
 				}
-				if isExplicitPCIndex {
+				// Keep worst-case placeholder size during sizing pass.
+				if op.IsImmediate() {
+					op.Raw = "#$10000"
+				}
+				continue
+			}
+
+			switch {
+			case op.Mode == cpu.ModeAddrDisp:
+				if val < -32768 || val > 32767 {
+					if finalPass {
+						return nil, fmt.Errorf("address displacement out of 16-bit range: %d", val)
+					}
 					continue
 				}
-				// Sizing pass: assume worst-case (absolute long) for forward refs.
-				op.Register = cpu.ModeAbsLong
-				op.ExtensionWords = []uint16{0, 0}
-				continue
-			}
-
-			// The M68k calculates PC-relative offsets from the address of the displacement
-			// extension word. Normally that is pc + 2, except for instructions that emit an
-			// extra extension word (register mask or static bit number) before the EA.
-			offsetPC := pc + 2
-			mnLower := strings.ToLower(n.Mnemonic.Value)
-			if mnLower == "movem" {
-				offsetPC = pc + 4
-			} else if (mnLower == "btst" || mnLower == "bchg" || mnLower == "bclr" || mnLower == "bset") &&
-				len(operands) == 2 && operands[0].IsImmediate() {
-				offsetPC = pc + 4
-			}
-			offset := int32(target) - int32(offsetPC)
-
-			if isBranchMnemonic(n.Mnemonic.Value) || strings.HasPrefix(mnLower, "db") {
-				// Branches and DBcc calculate their own PC-relative displacement in assembleFlow/assembleDbcc.
-				continue
-			}
-
-			if isExplicitPCIndex {
-				if offset < -128 || offset > 127 {
-					return nil, fmt.Errorf("pc-indexed reference to '%s' is out of 8-bit range (%d)", op.Label, offset)
+				op.ExtensionWords = []uint16{uint16(int16(val))}
+			case op.Mode == cpu.ModeAddrIndex:
+				if val < -128 || val > 127 {
+					if finalPass {
+						return nil, fmt.Errorf("index displacement out of 8-bit range: %d", val)
+					}
+					continue
 				}
-				op.ExtensionWords = []uint16{(op.ExtensionWords[0] & 0xFF00) | uint16(uint8(int8(offset)))}
-				continue
-			}
-
-			// If the syntax was explicitly label(pc), it MUST be PC-relative.
-			if isExplicitPCRel {
+				op.ExtensionWords = []uint16{(op.ExtensionWords[0] & 0xFF00) | uint16(uint8(int8(val)))}
+			case op.Mode == cpu.ModeOther && op.Register == cpu.RegAbsShort:
+				if val < -32768 || val > 0xFFFF {
+					if finalPass {
+						return nil, fmt.Errorf("absolute short address out of 16-bit range: %d", val)
+					}
+					continue
+				}
+				op.ExtensionWords = []uint16{uint16(val)}
+			case op.Mode == cpu.ModeOther && op.Register == cpu.RegAbsLong:
+				if val < -0x80000000 || val > 0xFFFFFFFF {
+					if finalPass {
+						return nil, fmt.Errorf("absolute long address out of 32-bit range: %d", val)
+					}
+					continue
+				}
+				op.ExtensionWords = []uint16{uint16(val >> 16), uint16(val)}
+			case op.Mode == cpu.ModeOther && op.Register == cpu.ModePCRelative:
+				offset := val
+				if asm.exprUsesLabel(op.Expr) {
+					offset = val - int64(offsetPC)
+				}
 				if offset < -32768 || offset > 32767 {
-					return nil, fmt.Errorf("pc-relative reference to '%s' is out of range", op.Label)
+					if finalPass {
+						return nil, fmt.Errorf("pc-relative reference to '%s' is out of range (%d)", op.Expr, offset)
+					}
+					continue
 				}
 				op.ExtensionWords = []uint16{uint16(int16(offset))}
-				continue
+			case op.Mode == cpu.ModeOther && op.Register == cpu.RegPCIndex:
+				offset := val
+				if asm.exprUsesLabel(op.Expr) {
+					offset = val - int64(offsetPC)
+				}
+				if offset < -128 || offset > 127 {
+					if finalPass {
+						return nil, fmt.Errorf("pc-indexed reference to '%s' is out of 8-bit range (%d)", op.Expr, offset)
+					}
+					continue
+				}
+				op.ExtensionWords = []uint16{(op.ExtensionWords[0] & 0xFF00) | uint16(uint8(int8(offset)))}
+			case op.IsImmediate():
+				// Value is now resolvable via parseImmediate(op.Raw).
 			}
+			continue
+		}
 
+		isBareLabel := op.Mode == cpu.ModeOther && op.Register == RegLabel
+		if !isBareLabel {
+			continue
+		}
+
+		if isBranchMnemonic(n.Mnemonic.Value) || strings.HasPrefix(mnLower, "db") {
+			// Branches and DBcc calculate their own PC-relative displacement in assembleFlow/assembleDbcc.
+			continue
+		}
+
+		if target, ok := asm.labels[op.Label]; ok {
+			offset := int32(target) - int32(offsetPC)
 			// For bare labels, the assembler chooses the best mode, but only
 			// for operand positions where PC-relative addressing is legal.
 			if pcRelativeAllowed(n.Mnemonic, i, len(operands)) && offset >= -32768 && offset <= 32767 {
@@ -283,7 +379,34 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 				op.Register = cpu.ModeAbsLong
 				op.ExtensionWords = []uint16{uint16(target >> 16), uint16(target)}
 			}
+			continue
 		}
+
+		if symVal, ok := asm.symbols[op.Label]; ok {
+			if symVal < -32768 || symVal > 0xFFFFFFFF {
+				if finalPass {
+					return nil, fmt.Errorf("symbol '%s' address out of 32-bit range: %d", op.Label, symVal)
+				}
+				op.Register = cpu.ModeAbsLong
+				op.ExtensionWords = []uint16{0, 0}
+				continue
+			}
+			if symVal >= -32768 && symVal <= 0x7FFF {
+				op.Register = cpu.RegAbsShort
+				op.ExtensionWords = []uint16{uint16(symVal)}
+			} else {
+				op.Register = cpu.RegAbsLong
+				op.ExtensionWords = []uint16{uint16(symVal >> 16), uint16(symVal)}
+			}
+			continue
+		}
+
+		if finalPass {
+			return nil, fmt.Errorf("undefined label: %s", op.Label)
+		}
+		// Sizing pass: assume worst-case (absolute long) for forward refs.
+		op.Register = cpu.ModeAbsLong
+		op.ExtensionWords = []uint16{0, 0}
 	}
 
 	if len(operands) > 0 {
@@ -362,8 +485,34 @@ func isBranchMnemonic(val string) bool {
 	}
 }
 
+func isEquDirective(s string) bool {
+	return strings.EqualFold(s, "equ") || strings.EqualFold(s, ".equ")
+}
+
 func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 	var nodes []*Node
+	definedLabels := make(map[string]int)
+	definedEqus := make(map[string]int)
+
+	addEqu := func(name, expr string, lineNum int) error {
+		if !reLabel.MatchString(name) {
+			return fmt.Errorf("line %d: invalid symbol name '%s'", lineNum, name)
+		}
+		if strings.TrimSpace(expr) == "" {
+			return fmt.Errorf("line %d: equ '%s' requires a value", lineNum, name)
+		}
+		key := strings.ToLower(name)
+		if prev, ok := definedEqus[key]; ok {
+			return fmt.Errorf("line %d: duplicate equ '%s' (previously defined on line %d)", lineNum, name, prev)
+		}
+		if prev, ok := definedLabels[key]; ok {
+			return fmt.Errorf("line %d: symbol '%s' already defined as label on line %d", lineNum, name, prev)
+		}
+		definedEqus[key] = lineNum
+		asm.equs = append(asm.equs, equDef{name: key, expr: expr, line: lineNum})
+		return nil
+	}
+
 	for i, line := range lines {
 		line = stripComment(line)
 		line = strings.TrimSpace(line)
@@ -381,16 +530,24 @@ func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 			}
 			if !strings.ContainsAny(parsedLabel, " \t") {
 				restFields := strings.Fields(rest)
-				if len(restFields) > 0 && strings.EqualFold(restFields[0], "equ") {
+				if len(restFields) > 0 && isEquDirective(restFields[0]) {
 					expr := strings.Join(restFields[1:], " ")
-					val, err := asm.parseConstant(expr)
-					if err != nil {
-						return nil, fmt.Errorf("line %d: invalid equ value for %s: %v", i+1, parsedLabel, err)
+					if err := addEqu(parsedLabel, expr, i+1); err != nil {
+						return nil, err
 					}
-					asm.symbols[strings.ToLower(parsedLabel)] = val
 					continue
 				}
+				if !reLabel.MatchString(parsedLabel) {
+					return nil, fmt.Errorf("line %d: invalid label name '%s'", i+1, parsedLabel)
+				}
 				label = strings.ToLower(parsedLabel)
+				if prev, ok := definedLabels[label]; ok {
+					return nil, fmt.Errorf("line %d: duplicate label '%s' (previously defined on line %d)", i+1, parsedLabel, prev)
+				}
+				if prev, ok := definedEqus[label]; ok {
+					return nil, fmt.Errorf("line %d: label '%s' already defined as equ on line %d", i+1, parsedLabel, prev)
+				}
+				definedLabels[label] = i + 1
 				nodes = append(nodes, &Node{Type: NodeLabel, Label: label, Parts: []string{label + ":"}})
 				line = rest
 			}
@@ -409,16 +566,11 @@ func (asm *assembler) parseLines(lines []string) ([]*Node, error) {
 		}
 
 		opFields := strings.Fields(operandStr)
-		if len(opFields) > 0 && strings.EqualFold(opFields[0], "equ") {
-			expr := ""
-			if len(opFields) > 1 {
-				expr = strings.Join(opFields[1:], " ")
+		if len(opFields) >= 2 && isEquDirective(opFields[0]) {
+			expr := strings.Join(opFields[1:], " ")
+			if err := addEqu(mnemonic, expr, i+1); err != nil {
+				return nil, err
 			}
-			val, err := asm.parseConstant(expr)
-			if err != nil {
-				return nil, fmt.Errorf("line %d: invalid equ value for %s: %v", i+1, mnemonic, err)
-			}
-			asm.symbols[strings.ToLower(mnemonic)] = val
 			continue
 		}
 

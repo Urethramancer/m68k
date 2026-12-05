@@ -31,7 +31,7 @@ func (asm *assembler) assembleTrapImmediate(operands []Operand) ([]uint16, error
 		return nil, fmt.Errorf("TRAP vector must be immediate (e.g., TRAP #3)")
 	}
 
-	val, err := asm.parseConstant(src.Raw)
+	val, err := asm.parseImmediate(src.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid TRAP vector: %v", err)
 	}

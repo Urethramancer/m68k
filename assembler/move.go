@@ -23,7 +23,7 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand) ([]uint16, e
 		if dst.Mode != cpu.ModeData || !src.IsImmediate() {
 			return nil, fmt.Errorf("MOVEQ requires immediate source and data register destination")
 		}
-		val, err := asm.parseConstant(src.Raw)
+		val, err := asm.parseImmediate(src.Raw)
 		if err != nil {
 			return nil, fmt.Errorf("invalid MOVEQ immediate '%s': %w", src.Raw, err)
 		}
@@ -41,7 +41,7 @@ func (asm *assembler) assembleMove(mn Mnemonic, operands []Operand) ([]uint16, e
 
 	// Implicit MOVEQ optimization for MOVE.L #imm8, Dn
 	if asm.canBeMoveq(mn, src, dst) {
-		val, _ := asm.parseConstant(src.Raw)
+		val, _ := asm.parseImmediate(src.Raw)
 		opword := uint16(cpu.OPMOVEQ) | (dst.Register << 9) | (uint16(val) & 0x00FF)
 		return []uint16{opword}, nil
 	}
@@ -115,7 +115,7 @@ func (asm *assembler) canBeMoveq(mn Mnemonic, src Operand, dst Operand) bool {
 		return false
 	}
 	if dst.Mode == cpu.ModeData && src.IsImmediate() {
-		val, err := asm.parseConstant(src.Raw)
+		val, err := asm.parseImmediate(src.Raw)
 		if err != nil {
 			return false
 		}

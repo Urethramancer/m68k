@@ -22,6 +22,7 @@ type Operand struct {
 	ExtensionWords []uint16
 	Raw            string
 	Label          string
+	Expr           string
 }
 
 // IsImmediate returns true if this operand is an immediate constant.
@@ -213,16 +214,18 @@ func (asm *assembler) tryParseRegisterModes(s string) (Operand, bool, error) {
 		return op, true, nil
 	}
 	if m := reAddressDisp.FindStringSubmatch(s); m != nil {
+		reg, _ := strconv.Atoi(m[2])
+		op.Mode = cpu.ModeAddrDisp
+		op.Register = uint16(reg)
 		disp, err := asm.parseConstant(m[1])
 		if err != nil {
-			return op, false, err
+			op.Expr = m[1]
+			op.ExtensionWords = []uint16{0}
+			return op, true, nil
 		}
 		if disp < -32768 || disp > 32767 {
 			return op, true, fmt.Errorf("address displacement out of 16-bit range: %d", disp)
 		}
-		reg, _ := strconv.Atoi(m[2])
-		op.Mode = cpu.ModeAddrDisp
-		op.Register = uint16(reg)
 		op.ExtensionWords = []uint16{uint16(int16(disp))}
 		return op, true, nil
 	}
@@ -242,7 +245,8 @@ func (asm *assembler) tryParsePCModes(s string) (Operand, bool, error) {
 			}
 			op.ExtensionWords = []uint16{uint16(int16(val))}
 		} else {
-			op.Label = strings.ToLower(inner)
+			op.Expr = inner
+			op.ExtensionWords = []uint16{0}
 		}
 		return op, true, nil
 	}
@@ -256,7 +260,8 @@ func (asm *assembler) tryParsePCModes(s string) (Operand, bool, error) {
 			}
 			op.ExtensionWords = []uint16{uint16(int16(val))}
 		} else {
-			op.Label = strings.ToLower(inner)
+			op.Expr = inner
+			op.ExtensionWords = []uint16{0}
 		}
 		return op, true, nil
 	}
@@ -267,28 +272,32 @@ func (asm *assembler) tryParsePCModes(s string) (Operand, bool, error) {
 func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 	op := Operand{Raw: s}
 	if m := reAbsoluteParenShort.FindStringSubmatch(s); m != nil {
+		op.Mode = cpu.ModeOther
+		op.Register = cpu.RegAbsShort
 		val, err := asm.parseConstant(m[1])
 		if err != nil {
-			return op, false, err
+			op.Expr = m[1]
+			op.ExtensionWords = []uint16{0}
+			return op, true, nil
 		}
 		if val < -32768 || val > 0xFFFF {
 			return op, true, fmt.Errorf("absolute short address out of 16-bit range: %d", val)
 		}
-		op.Mode = cpu.ModeOther
-		op.Register = cpu.RegAbsShort
 		op.ExtensionWords = []uint16{uint16(val)}
 		return op, true, nil
 	}
 	if m := reAbsoluteParenLong.FindStringSubmatch(s); m != nil {
+		op.Mode = cpu.ModeOther
+		op.Register = cpu.RegAbsLong
 		val, err := asm.parseConstant(m[1])
 		if err != nil {
-			return op, false, err
+			op.Expr = m[1]
+			op.ExtensionWords = []uint16{0, 0}
+			return op, true, nil
 		}
 		if val < -0x80000000 || val > 0xFFFFFFFF {
 			return op, true, fmt.Errorf("absolute long address out of 32-bit range: %d", val)
 		}
-		op.Mode = cpu.ModeOther
-		op.Register = cpu.RegAbsLong
 		op.ExtensionWords = []uint16{uint16(val >> 16), uint16(val)}
 		return op, true, nil
 	}
@@ -319,6 +328,9 @@ func (asm *assembler) tryParseAbsoluteModes(s string) (Operand, bool, error) {
 		if err != nil {
 			return op, false, err
 		}
+		if val < 0 || val > 0xFFFFFFFF {
+			return op, true, fmt.Errorf("absolute address out of 32-bit range: %s", m[0])
+		}
 		// Absolute short (xxx).W is sign-extended to 32 bits on MC68000,
 		// so only addresses in [-32768, 0x7FFF] fit without sign-extension distortion.
 		if val >= -32768 && val <= 0x7FFF {
@@ -341,14 +353,19 @@ func (asm *assembler) tryParseImmediateMode(s string) (Operand, bool, error) {
 		return Operand{}, false, nil
 	}
 
-	op := Operand{Raw: s}
-	val, err := asm.parseConstant(s[1:]) // Parse the string after the '#'
+	op := Operand{Raw: s, Mode: cpu.ModeOther, Register: cpu.RegImmediate}
+	expr := strings.TrimSpace(s[1:])
+	if expr == "" {
+		return op, false, fmt.Errorf("empty immediate operand")
+	}
+	val, err := asm.parseConstant(expr)
 	if err != nil {
-		return op, false, err
+		// Defer resolution of forward EQU / label expressions until pass 1/2.
+		op.Expr = expr
+		op.ExtensionWords = []uint16{0, 0}
+		return op, true, nil
 	}
 
-	op.Mode = cpu.ModeOther
-	op.Register = cpu.RegImmediate
 	if val > 0xFFFF || val < -32768 {
 		op.ExtensionWords = []uint16{uint16(val >> 16), uint16(val)}
 	} else {
@@ -381,10 +398,8 @@ func (asm *assembler) parseAddressIndex(m []string) (Operand, error) {
 		var err error
 		disp, err = asm.parseConstant(m[1])
 		if err != nil {
-			return op, err
-		}
-		// Validate signed 8-bit displacement range
-		if disp < -128 || disp > 127 {
+			op.Expr = m[1]
+		} else if disp < -128 || disp > 127 {
 			return op, fmt.Errorf("index displacement out of 8-bit range: %d", disp)
 		}
 	}
@@ -418,16 +433,9 @@ func (asm *assembler) parsePCRelIndex(m []string) (Operand, error) {
 		var err error
 		disp, err = asm.parseConstant(m[1])
 		if err != nil {
-			if reLabel.MatchString(m[1]) {
-				op.Label = strings.ToLower(m[1])
-			} else {
-				return op, err
-			}
-		} else {
-			// Validate signed 8-bit displacement range
-			if disp < -128 || disp > 127 {
-				return op, fmt.Errorf("pc-index displacement out of 8-bit range: %d", disp)
-			}
+			op.Expr = m[1]
+		} else if disp < -128 || disp > 127 {
+			return op, fmt.Errorf("pc-index displacement out of 8-bit range: %d", disp)
 		}
 	}
 	ext |= uint16(uint8(int8(disp)))
@@ -444,97 +452,4 @@ func (asm *assembler) parsePCRelIndex(m []string) (Operand, error) {
 
 	op.ExtensionWords = []uint16{ext}
 	return op, nil
-}
-
-// parseConstant converts numeric or symbolic expressions to int64.
-func (asm *assembler) parseConstant(s string) (int64, error) {
-	s = strings.TrimSpace(strings.TrimPrefix(s, "#"))
-
-	// Character literal ('A') with improved escape handling
-	if len(s) >= 3 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		content := s[1 : len(s)-1]
-		if content == "" {
-			return 0, fmt.Errorf("empty character literal")
-		}
-		// If it starts with a backslash, handle escapes.
-		if content[0] == '\\' {
-			// Common single-character escapes
-			switch content {
-			case "\\n":
-				return int64('\n'), nil
-			case "\\r":
-				return int64('\r'), nil
-			case "\\t":
-				return int64('\t'), nil
-			case "\\'":
-				return int64('\''), nil
-			case "\\\"":
-				return int64('"'), nil
-			case "\\\\":
-				return int64('\\'), nil
-			}
-
-			// Hex escape \xHH
-			if len(content) >= 3 && (content[1] == 'x' || content[1] == 'X') {
-				v, err := strconv.ParseInt(content[2:], 16, 64)
-				if err != nil || v < 0 || v > 0xFF {
-					return 0, fmt.Errorf("invalid hex escape in character literal: %s", s)
-				}
-				return v, nil
-			}
-
-			// Octal escape \NNN (up to 3 octal digits)
-			if len(content) >= 2 && len(content) <= 4 {
-				v, err := strconv.ParseInt(content[1:], 8, 64)
-				if err == nil && v >= 0 && v <= 0xFF {
-					return v, nil
-				}
-			}
-
-			return 0, fmt.Errorf("invalid escape sequence in character literal: %s", s)
-		}
-
-		if len(content) != 1 {
-			return 0, fmt.Errorf("character literal must contain a single character: %s", s)
-		}
-		return int64(content[0]), nil
-	}
-
-	// Symbol lookup
-	if asm != nil {
-		if val, ok := asm.symbols[strings.ToLower(s)]; ok {
-			return val, nil
-		}
-	}
-
-	// Handle leading sign before base prefix (e.g. -$10, -0x10, -%1010).
-	neg := false
-	if strings.HasPrefix(s, "-") {
-		neg = true
-		s = s[1:]
-	} else if strings.HasPrefix(s, "+") {
-		s = s[1:]
-	}
-
-	base := 10
-	switch {
-	case strings.HasPrefix(s, "$"):
-		s = s[1:]
-		base = 16
-	case strings.HasPrefix(strings.ToLower(s), "0x"):
-		s = s[2:]
-		base = 16
-	case strings.HasPrefix(s, "%"):
-		s = s[1:]
-		base = 2
-	}
-
-	if neg {
-		s = "-" + s
-	}
-	val, err := strconv.ParseInt(s, base, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid number format: %s", s)
-	}
-	return val, nil
 }

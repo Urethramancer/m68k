@@ -12,7 +12,7 @@ func (asm *assembler) isQuickImmediate(src Operand) bool {
 	if !src.IsImmediate() {
 		return false
 	}
-	val, err := asm.parseConstant(src.Raw)
+	val, err := asm.parseImmediate(src.Raw)
 	return err == nil && val >= 1 && val <= 8
 }
 
@@ -78,7 +78,7 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 			return nil, fmt.Errorf("%s on address register cannot be byte-sized", strings.ToUpper(mnLower))
 		}
 		opword := opq
-		val, _ := asm.parseConstant(src.Raw)
+		val, _ := asm.parseImmediate(src.Raw)
 		data := uint16(val)
 		if val == 8 {
 			data = 0
@@ -141,7 +141,7 @@ func (asm *assembler) assembleAddSub(mn Mnemonic, operands []Operand, isAdd bool
 		}
 		opword |= eaBits
 
-		val, err := asm.parseConstant(src.Raw)
+		val, err := asm.parseImmediate(src.Raw)
 		if err != nil {
 			return nil, err
 		}

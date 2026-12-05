@@ -31,7 +31,7 @@ func (asm *assembler) assembleStop(operands []Operand) ([]uint16, error) {
 	if !src.IsImmediate() {
 		return nil, fmt.Errorf("STOP operand must be immediate")
 	}
-	val, err := asm.parseConstant(src.Raw)
+	val, err := asm.parseImmediate(src.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid STOP immediate '%s': %w", src.Raw, err)
 	}
