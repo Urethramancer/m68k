@@ -408,11 +408,11 @@ func registerPCRelativeTargets(mn, operands string, instrAddr uint32, totalLen u
 }
 
 // resolvePCRelativeOperands replaces in-bounds (disp,pc) operand forms with label
-// references. For jmp/jsr, it preserves explicit label(pc) syntax so reassembly
-// keeps the 4-byte PC-relative encoding instead of expanding to 6-byte absolute long.
+// references when a label exists at the target address. For jmp/jsr/btst, it
+// preserves explicit label(pc) syntax so reassembly keeps the PC-relative encoding.
 func resolvePCRelativeOperands(mn, operands string, instrAddr uint32, totalLen uint32, labels map[uint32]LabelType) string {
 	baseOff := pcRelBaseOffset(mn, operands)
-	keepExplicitPC := mn == "jmp" || mn == "jsr"
+	keepExplicitPC := mn == "jmp" || mn == "jsr" || strings.HasPrefix(mn, "btst")
 	return rePCRelDisp.ReplaceAllStringFunc(operands, func(m string) string {
 		sub := rePCRelDisp.FindStringSubmatch(m)
 		if len(sub) < 2 {
@@ -429,8 +429,7 @@ func resolvePCRelativeOperands(mn, operands string, instrAddr uint32, totalLen u
 		target := uint32(targetInt)
 		lt, exists := labels[target]
 		if !exists {
-			lt = JumpTarget
-			labels[target] = lt
+			return m
 		}
 		name := labelName(target, lt)
 		if keepExplicitPC {

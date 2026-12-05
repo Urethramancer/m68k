@@ -433,7 +433,7 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 		return asm.assembleAddressMode(n.Mnemonic, operands)
 	case "link", "unlk":
 		return asm.assembleStack(n.Mnemonic, operands)
-	case "cmp", "cmpa", "cmpi", "tst", "chk":
+	case "cmp", "cmpa", "cmpi", "cmpm", "tst", "chk":
 		return asm.assembleCompare(n.Mnemonic, operands)
 	case "abcd", "sbcd", "nbcd":
 		return asm.assembleBcd(n.Mnemonic, operands)
@@ -469,6 +469,9 @@ func (asm *assembler) generateInstructionCode(n *Node, pc uint32, finalPass bool
 func pcRelativeAllowed(mn Mnemonic, index, count int) bool {
 	if count == 1 {
 		return strings.ToLower(mn.Value) == "pea"
+	}
+	if strings.ToLower(mn.Value) == "btst" {
+		return true
 	}
 	// For multi-operand instructions, only non-final (source) operands may
 	// default to PC-relative addressing.

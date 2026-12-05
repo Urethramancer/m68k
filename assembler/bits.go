@@ -132,7 +132,9 @@ func (asm *assembler) assembleBitManipulation(mn Mnemonic, operands []Operand) (
 	src, dst := operands[0], operands[1]
 	mnLower := strings.ToLower(mn.Value)
 	if mnLower == "btst" {
-		if dst.Mode == cpu.ModeAddr || dst.IsImmediate() {
+		// Dynamic BTST Dn,<ea> allows immediate #<data> destination on MC68000;
+		// static BTST #<data>,<ea> does not. Neither allows An.
+		if dst.Mode == cpu.ModeAddr || (src.IsImmediate() && dst.IsImmediate()) {
 			return nil, fmt.Errorf("BTST destination cannot be An or immediate: %s", dst.Raw)
 		}
 	} else if !isDataAlterableEA(dst) {

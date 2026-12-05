@@ -96,7 +96,7 @@ func Disassemble(code []byte) (string, error) {
 		}
 
 		inst, exists := instructions[addr]
-		if !exists {
+		if !exists || isTruncatedOperands(inst.Operands) {
 			continue
 		}
 		// Mark this instruction as reachable code.
@@ -140,10 +140,42 @@ func Disassemble(code []byte) (string, error) {
 		}
 	}
 
+	// Prune label targets that cannot be emitted cleanly during Stage 3:
+	// - addresses falling strictly inside a rendered multi-word code instruction,
+	// - odd addresses inside data regions (splitting dc.b at an odd offset would
+	//   trigger asm68's even-byte auto-padding and shift subsequent addresses).
+	totalLen := uint32(len(code))
+	validCodeStart := make(map[uint32]bool)
+	interiorCode := make(map[uint32]bool)
+	for scanPC := uint32(0); scanPC < totalLen; {
+		inst, ok := instructions[scanPC]
+		if !ok || !inst.IsCode {
+			scanPC++
+			continue
+		}
+		validCodeStart[scanPC] = true
+		for off := uint32(1); off < inst.Size && scanPC+off < totalLen; off++ {
+			interiorCode[scanPC+off] = true
+		}
+		scanPC += inst.Size
+	}
+	for addr := range labelTargets {
+		if addr >= totalLen {
+			delete(labelTargets, addr)
+			continue
+		}
+		if interiorCode[addr] {
+			delete(labelTargets, addr)
+			continue
+		}
+		if !validCodeStart[addr] && addr%2 != 0 {
+			delete(labelTargets, addr)
+		}
+	}
+
 	// --- STAGE 3: Render Final Output ---
 	var out strings.Builder
 	pc := uint32(0)
-	totalLen := uint32(len(code))
 	printedLabels := make(map[string]bool)
 
 	for pc < totalLen {
@@ -244,12 +276,14 @@ func Disassemble(code []byte) (string, error) {
 		}
 
 		// Get the instruction and print it.
+		mnemonic := inst.Mnemonic
 		finalOperands := inst.Operands
-		if isBranchMnemonic(inst.Mnemonic) || inst.Mnemonic == "jsr" || inst.Mnemonic == "jmp" {
+		if isBranchMnemonic(mnemonic) || mnemonic == "jsr" || mnemonic == "jmp" {
 			offsetPC := inst.Address + 2
 			var target int64 = -1
-			isDbcc := strings.HasPrefix(inst.Mnemonic, "db")
-			if isBranchMnemonic(inst.Mnemonic) {
+			isDbcc := strings.HasPrefix(mnemonic, "db")
+			isBranch := isBranchMnemonic(mnemonic)
+			if isBranch {
 				if offset, ok := parseBranchOffsetOK(inst.Operands); ok {
 					target = int64(offsetPC) + int64(offset)
 				}
@@ -260,52 +294,60 @@ func Disassemble(code []byte) (string, error) {
 					target = int64(absAddr)
 				}
 			}
+			resolvedLabel := false
 			if target >= 0 && uint32(target) < totalLen {
-				labelType := JumpTarget
 				targetAddr := uint32(target)
-				if lt, exists := labelTargets[targetAddr]; exists {
-					labelType = lt
-				} else {
-					labelTargets[targetAddr] = labelType
-				}
-				lbl := labelName(targetAddr, labelType)
-				if isDbcc {
-					// DBcc has "Dn,disp" — preserve the register, replace the displacement.
-					if comma := strings.IndexByte(inst.Operands, ','); comma >= 0 {
-						finalOperands = inst.Operands[:comma+1] + lbl
+				if labelType, exists := labelTargets[targetAddr]; exists {
+					resolvedLabel = true
+					lbl := labelName(targetAddr, labelType)
+					if isDbcc {
+						// DBcc has "Dn,disp" — preserve the register, replace the displacement.
+						if comma := strings.IndexByte(inst.Operands, ','); comma >= 0 {
+							finalOperands = inst.Operands[:comma+1] + lbl
+						} else {
+							finalOperands = lbl
+						}
 					} else {
 						finalOperands = lbl
+						if isBranch && inst.Size == 2 && !strings.Contains(mnemonic, ".") {
+							mnemonic += ".s"
+						}
 					}
-				} else {
-					finalOperands = lbl
-				}
-				// If the target is the current PC, emit the label now so the
-				// assembler will see it when re-parsing this disassembly.
-				if targetAddr == pc {
-					ln := labelName(pc, labelType)
-					if !printedLabels[ln] {
-						fmt.Fprintf(&out, "%s:\n", ln)
-						printedLabels[ln] = true
+					// If the target is the current PC, emit the label now so the
+					// assembler will see it when re-parsing this disassembly.
+					if targetAddr == pc {
+						ln := labelName(pc, labelType)
+						if !printedLabels[ln] {
+							fmt.Fprintf(&out, "%s:\n", ln)
+							printedLabels[ln] = true
+						}
 					}
 				}
+			}
+			// Branches/DBcc whose target is out of bounds or mid-instruction cannot
+			// be expressed with a label; emit raw words so reassembly stays exact.
+			if isBranch && !resolvedLabel {
+				writeRawWords(&out, code[pc:pc+inst.Size])
+				pc += inst.Size
+				continue
 			}
 		}
 
 		// Resolve PC-relative operands to labels.
-		finalOperands = resolvePCRelativeOperands(inst.Mnemonic, finalOperands, inst.Address, totalLen, labelTargets)
+		finalOperands = resolvePCRelativeOperands(mnemonic, finalOperands, inst.Address, totalLen, labelTargets)
 
 		// Normalize some operand forms for assembly compatibility. The decode
 		// routines return canonical forms used by unit tests; however the
 		// assembler parser is picky about certain EA syntaxes (notably MOVEP).
 		// Apply a final normalization pass just before printing to maximize
 		// round-trip success while keeping Decode outputs unchanged.
-		if strings.HasPrefix(inst.Mnemonic, "movep") {
+		if strings.HasPrefix(mnemonic, "movep") {
 			finalOperands = normalizeMovepForAssembly(finalOperands)
 		}
 		if finalOperands != "" {
-			fmt.Fprintf(&out, "    %-8s %s\n", inst.Mnemonic, finalOperands)
+			fmt.Fprintf(&out, "    %-8s %s\n", mnemonic, finalOperands)
 		} else {
-			fmt.Fprintf(&out, "    %s\n", inst.Mnemonic)
+			fmt.Fprintf(&out, "    %s\n", mnemonic)
 		}
 
 		// Advance PC by the size of this single instruction.
@@ -561,4 +603,29 @@ func (q *addrQueue) pop() (uint32, bool) {
 	a := q.items[0]
 	q.items = q.items[1:]
 	return a, true
+}
+
+// isTruncatedOperands reports whether decoded operand text contains truncation
+// placeholders emitted when an instruction's extension words are cut off at EOF.
+func isTruncatedOperands(ops string) bool {
+	return ops == "?" ||
+		strings.Contains(ops, "<trunc>") ||
+		strings.Contains(ops, ",?") ||
+		strings.Contains(ops, "(?")
+}
+
+// writeRawWords emits a sequence of big-endian 16-bit words as a dc.w directive.
+func writeRawWords(sb *strings.Builder, data []byte) {
+	if len(data) < 2 {
+		sb.WriteString(formatHexBytes(data))
+		return
+	}
+	sb.WriteString("    dc.w    ")
+	for i := 0; i+1 < len(data); i += 2 {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(sb, "$%04x", binary.BigEndian.Uint16(data[i:]))
+	}
+	sb.WriteByte('\n')
 }

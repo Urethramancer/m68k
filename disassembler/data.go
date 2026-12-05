@@ -22,8 +22,14 @@ func analyzeAndFormatData(data []byte) string {
 		}
 		zeroLen := i - zeroStart
 		if zeroLen > 0 {
-			sb.WriteString(formatZeroRun(zeroLen))
-			continue
+			// Only emit ds.* for runs of 4+ zeros or trailing zeros;
+			// short leading zero runs (e.g. 1 byte before odd non-zero bytes)
+			// stay in the dc.b chunk so asm68's even-padding does not shift layout.
+			if zeroLen >= 4 || i == len(data) {
+				sb.WriteString(formatZeroRun(zeroLen))
+				continue
+			}
+			i = zeroStart
 		}
 
 		// Count consecutive non-zero (or mixed) bytes until the next

@@ -7,11 +7,13 @@ import (
 	"github.com/Urethramancer/m68k/cpu"
 )
 
-// assembleCompare handles CMP, CMPA, CMPI, TST, and CHK instructions.
+// assembleCompare handles CMP, CMPA, CMPI, CMPM, TST, and CHK instructions.
 func (asm *assembler) assembleCompare(mn Mnemonic, operands []Operand) ([]uint16, error) {
 	switch strings.ToLower(mn.Value) {
 	case "cmp", "cmpa", "cmpi":
 		return asm.assembleCmpFamily(mn, operands)
+	case "cmpm":
+		return assembleCmpm(mn, operands)
 	case "tst":
 		return asm.assembleTst(mn, operands)
 	case "chk":
@@ -124,6 +126,24 @@ func (asm *assembler) assembleCmpi(mn Mnemonic, src, dst Operand) ([]uint16, err
 	words = append(words, eaExt...)
 
 	return words, nil
+}
+
+// CMPM: 1011 Ay 1 Sz 001 Ax  —  CMPM.(B|W|L) (Ax)+,(Ay)+
+func assembleCmpm(mn Mnemonic, operands []Operand) ([]uint16, error) {
+	if len(operands) != 2 {
+		return nil, fmt.Errorf("CMPM requires 2 operands ((Ax)+,(Ay)+)")
+	}
+	src, dst := operands[0], operands[1]
+	if src.Mode != cpu.ModeAddrPostInc || dst.Mode != cpu.ModeAddrPostInc {
+		return nil, fmt.Errorf("CMPM operands must both be post-increment address registers: %s, %s", src.Raw, dst.Raw)
+	}
+	opword := uint16(0xB108)
+	opword, err := setOpwordSize(opword, mn.Size, SizeBits)
+	if err != nil {
+		return nil, err
+	}
+	opword |= (dst.Register << 9) | src.Register
+	return []uint16{opword}, nil
 }
 
 // TST: 0100 1010 Sz <ea>
